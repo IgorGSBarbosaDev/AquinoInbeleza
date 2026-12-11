@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef, useId, createContext, useContext } from "react";
 import "./admin.css";
 import "./clientes-page.css";
+import "./loyalty-page.css";
+import "./crm-page.css";
 import {
   Card as ShadcnCard,
   CardAction as ShadcnCardAction,
@@ -2541,194 +2543,391 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
 
 // ─── CRM PAGE ─────────────────────────────────────────────────────────────
 const CRMPage = () => {
-  const toast = useToast();
+  const live = useLive();
+  const clientes = Array.isArray(DB.clientes) ? DB.clientes : [];
+  const isConnected = ENV.hasBackend && live.mode === "real";
   const [seg, setSeg] = useState("risco");
-  // F.5 — wizard de campanha em lote (segmento → editor c/ tags → preview → disparo)
   const [wizOpen, setWizOpen] = useState(false);
   const [wizStep, setWizStep] = useState(1);
-  const [wizMsg, setWizMsg] = useState("Olá {nome}! Sentimos sua falta na AQUINO. Que tal agendar seu próximo horário? 💈");
+  const [wizMsg, setWizMsg] = useState("Olá {nome}! Sentimos sua falta na AQUINO. Que tal agendar seu próximo horário?");
   const [wizCupom, setWizCupom] = useState("");
   const [wizEnviando, setWizEnviando] = useState(false);
-  const primeiroNome = (n) => String(n||"").trim().split(/\s+/)[0] || "";
-  const renderTpl = (tpl, c) => String(tpl||"")
-    .replace(/\{nome\}/g, primeiroNome(c?.nome))
-    .replace(/\{data\}/g, (c?.proximo && c.proximo!=="—") ? c.proximo : "")
-    .replace(/\{servico\}/g, (c?.historico && c.historico[0] && c.historico[0].s) || "")
-    .replace(/\{cupom\}/g, wizCupom || "");
-  const segmentos=[
-    {id:"risco",label:"Em Risco",count:DB.clientes.filter(c=>BE.shouldFlagRisk(c)).length,color:A.red,desc:"Score < 5 ou cancelamentos recorrentes"},
-    {id:"reativacao",label:"Reativar",count:DB.clientes.filter(c=>BE.shouldSuggestRecurrence(c)).length,color:A.purple,desc:"+30 dias sem visitar, score alto"},
-    {id:"vip",label:"VIP",count:DB.clientes.filter(c=>c.nivel==="VIP").length,color:A.cyan,desc:"Score 8+ e 20+ visitas"},
-    {id:"novos",label:"Novos",count:DB.clientes.filter(c=>c.visitas<4).length,color:A.green,desc:"Primeiras 3 visitas"},
+  const [campaignStatus, setCampaignStatus] = useState("ready");
+  const [campaignOutcome, setCampaignOutcome] = useState(null);
+  const [campaignFeedback, setCampaignFeedback] = useState("");
+  const [reauthKey, setReauthKey] = useState("");
+  const [campaignKey, setCampaignKey] = useState(() => live.perfil === "admin" ? adminKeyStore.get() : "");
+  const [reviewedOutcome, setReviewedOutcome] = useState(false);
+  const messageId = useId();
+  const couponId = useId();
+  const audienceId = useId();
+  const reviewId = useId();
+
+  const segmentos = [
+    { id: "risco", label: "Em Risco", color: A.red, desc: "Clientes sinalizados pelo score ou por cancelamentos recorrentes.", match: cliente => BE.shouldFlagRisk(cliente) },
+    { id: "reativacao", label: "Reativar", color: A.purple, desc: "Clientes elegíveis para uma sugestão de retorno.", match: cliente => BE.shouldSuggestRecurrence(cliente) },
+    { id: "vip", label: "VIP", color: A.cyan, desc: "Clientes classificados como VIP no cadastro.", match: cliente => cliente.nivel === "VIP" },
+    { id: "novos", label: "Novos", color: A.green, desc: "Clientes com até três visitas registradas.", match: cliente => (Number(cliente.visitas) || 0) < 4 },
   ];
-  const getClientes=(id)=>{
-    if(id==="risco")      return DB.clientes.filter(c=>BE.shouldFlagRisk(c));
-    if(id==="reativacao") return DB.clientes.filter(c=>BE.shouldSuggestRecurrence(c));
-    if(id==="vip")        return DB.clientes.filter(c=>c.nivel==="VIP");
-    return DB.clientes.filter(c=>c.visitas<4);
+  const getClientes = id => {
+    const match = segmentos.find(item => item.id === id)?.match;
+    return match ? clientes.filter(match) : [];
   };
-  const automacoes=[
-    {status:"ativo",titulo:"Lembrete 24h antes",disparo:"Automático",ultima:"Hoje 08:00",enviados:7},
-    {status:"ativo",titulo:"Pós-visita — NPS + reagendamento",disparo:"30min depois",ultima:"Hoje 09:45",enviados:3},
-    {status:"ativo",titulo:"Reativação VIP (score 8+)",disparo:"+35 dias",ultima:"Ontem",enviados:1},
-    {status:"pausado",titulo:"Sinal parcial (score < 4)",disparo:"Manhã do dia",ultima:"Quinta",enviados:2},
+  const isBlocked = cliente => cliente.bloqueado === true || cliente.bloqueado === 1 || cliente.bloqueado === "1" || cliente.bloqueado === "true";
+  const segmentoAtual = segmentos.find(item => item.id === seg) || segmentos[0];
+  const clientesSegmento = getClientes(segmentoAtual.id);
+  const elegiveisSemLimite = clientesSegmento.filter(cliente => String(cliente.telefone || cliente.tel || "").trim() && !isBlocked(cliente));
+  const limiteLote = 120;
+  const elegiveis = elegiveisSemLimite.slice(0, limiteLote);
+  const excedentes = Math.max(0, elegiveisSemLimite.length - elegiveis.length);
+  const withoutPhone = clientesSegmento.filter(cliente => !String(cliente.telefone || cliente.tel || "").trim()).length;
+  const blocked = clientesSegmento.filter(isBlocked).length;
+  const clientNameList = elegiveis.slice(0, 6).map(cliente => cliente.nome || "Cliente sem nome");
+  const automacoesDemo = [
+    { title: "Lembrete antes do horário", trigger: "Exemplo de disparo · 24 h antes" },
+    { title: "Pós-visita", trigger: "Exemplo de contato · após o atendimento" },
+    { title: "Retorno de clientes", trigger: "Exemplo de público · clientes sem visita recente" },
   ];
-  const dispararCampanha = async () => {
-    const recips = getClientes(seg).filter(c => c.telefone && !c.bloqueado);
-    if (!ENV.hasBackend) { toast("Conecte o backend (VITE_GAS_URL) para disparar", A.amber, "warning"); return; }
-    if (!recips.length) { toast("Nenhum cliente com telefone neste segmento", A.amber, "warning"); return; }
-    if (!wizMsg.trim()) { toast("Escreva a mensagem da campanha", A.amber, "warning"); return; }
+
+  const primeiroNome = nome => String(nome || "").trim().split(/\s+/)[0] || "";
+  const formatProximo = proximo => {
+    if (typeof proximo === "string" || typeof proximo === "number") {
+      const legacy = String(proximo || "").trim();
+      return legacy && legacy !== "—" ? legacy : "";
+    }
+    if (!proximo || typeof proximo !== "object") return "";
+    const rawDate = String(proximo.dataBR || proximo.data || "").trim();
+    const isoDate = rawDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const date = isoDate ? `${isoDate[3]}/${isoDate[2]}/${isoDate[1]}` : rawDate;
+    return [date, proximo.horario].filter(value => value != null && String(value).trim()).map(String).join(" · ");
+  };
+  const renderTpl = (tpl, cliente) => {
+    const proximo = cliente?.proximo;
+    const servico = proximo && typeof proximo === "object" ? proximo.servico : "";
+    const historicoServico = cliente?.historico?.[0]?.s || "";
+    return String(tpl || "")
+      .replace(/\{nome\}/g, primeiroNome(cliente?.nome))
+      .replace(/\{data\}/g, formatProximo(proximo))
+      .replace(/\{servico\}/g, servico || historicoServico)
+      .replace(/\{cupom\}/g, wizCupom || "")
+      .slice(0, 900)
+      .trim();
+  };
+  const messages = elegiveis.map(cliente => ({
+    tel: String(cliente.telefone || cliente.tel || "").trim(),
+    texto: renderTpl(wizMsg, cliente),
+  }));
+  const emptyMessageCount = messages.filter(item => !item.texto).length;
+  const messagePreview = messages[0]?.texto || "";
+  const reauthRequired = campaignStatus === "auth" || (isConnected && !campaignKey);
+  const segmentLocked = campaignStatus !== "ready";
+  const dialogSegmentLabel = campaignOutcome?.segment || segmentoAtual.label;
+
+  const openCampaign = () => {
+    setWizStep(campaignStatus === "ready" ? 1 : 3);
+    setCampaignFeedback("");
+    setWizOpen(true);
+  };
+  const startNewCampaign = () => {
+    if (["partial", "uncertain"].includes(campaignStatus) && !reviewedOutcome) return;
+    setCampaignStatus("ready");
+    setCampaignOutcome(null);
+    setCampaignFeedback("");
+    setReauthKey("");
+    setReviewedOutcome(false);
+    setWizStep(1);
+  };
+  const insertTag = tag => {
+    setWizMsg(current => `${current}${current && !/\s$/.test(current) ? " " : ""}${tag}`);
+  };
+  const dispararCampanha = async (overrideKey = "") => {
+    if (wizEnviando || !["ready", "auth"].includes(campaignStatus)) return;
+    if (!ENV.hasBackend) {
+      setCampaignFeedback("Modo demonstração: nenhuma mensagem foi enviada. Conecte o backend para enviar a campanha.");
+      return;
+    }
+    if (!elegiveis.length) {
+      setCampaignFeedback("Este segmento não tem clientes elegíveis para envio.");
+      return;
+    }
+    if (!wizMsg.trim() || emptyMessageCount) {
+      setCampaignFeedback(emptyMessageCount
+        ? `${emptyMessageCount} mensagem(ns) ficariam vazias após personalizar. Ajuste o texto antes de enviar.`
+        : "Escreva a mensagem da campanha antes de continuar.");
+      setWizStep(2);
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setCampaignFeedback("O aparelho está offline. Nenhuma solicitação foi enviada; reconecte e tente novamente.");
+      return;
+    }
+
+    const key = String(overrideKey || campaignKey || "").trim();
+    if (!key) {
+      setCampaignStatus("auth");
+      setCampaignOutcome({ segment: segmentoAtual.label });
+      setCampaignFeedback("Informe uma chave de administrador para autorizar o envio. O rascunho foi mantido.");
+      return;
+    }
+
+    const submittedSegment = segmentoAtual.label;
+    setCampaignFeedback("");
+    setCampaignStatus("pending");
     setWizEnviando(true);
     try {
-      const key = adminKeyStore.get() || (typeof window!=="undefined" ? window.prompt("Chave de admin (ADMIN_KEY do GAS):") : "");
-      const mensagens = recips.map(c => ({ tel: c.telefone, texto: renderTpl(wizMsg, c) }));
-      const r = await api.campanha(key, mensagens);
-      if (r && r.success) {
-        toast(`Campanha enviada: ${r.enviados} ${r.enviados===1?"mensagem":"mensagens"}${r.ignorados?` · ${r.ignorados} ignoradas`:""}`, A.green, "check");
-        setWizOpen(false); setWizStep(1);
+      const response = await api.campanha(key, messages);
+      if (response?.success === true) {
+        if (overrideKey) setReauthKey("");
+        const enviados = Number(response.enviados);
+        const ignorados = Number(response.ignorados) || 0;
+        if (!Number.isFinite(enviados) || enviados < 0 || enviados + ignorados > messages.length) {
+          setCampaignStatus("uncertain");
+          setCampaignOutcome({ segment: submittedSegment, error: "A resposta do servidor não trouxe uma contagem reconhecível." });
+        } else {
+          setCampaignOutcome({ segment: submittedSegment, enviados, ignorados, solicitados: messages.length, truncado: !!response.truncado });
+          if (enviados === messages.length && ignorados === 0 && !response.truncado) setCampaignStatus("sent");
+          else if (enviados === 0 && ignorados === messages.length && !response.truncado) setCampaignStatus("none");
+          else setCampaignStatus("partial");
+        }
       } else {
-        toast((r && r.error) ? `Falha: ${r.error}` : "Não foi possível disparar a campanha", A.red, "warning");
+        const errorText = String(response?.error || "");
+        const authFailure = /senha incorreta|não tem permissão|nao tem permissao|admin_invalido|sem_permissao/i.test(errorText);
+        if (authFailure) {
+          setCampaignStatus("auth");
+          setCampaignOutcome({ segment: submittedSegment });
+          setCampaignKey("");
+          setReauthKey("");
+          setCampaignFeedback("O servidor recusou a chave ou o perfil antes do envio. Informe uma chave de administrador válida para tentar novamente; a mensagem e o cupom foram mantidos.");
+        } else {
+          setCampaignStatus("uncertain");
+          setCampaignOutcome({ segment: submittedSegment, error: errorText || "O servidor não confirmou o resultado." });
+        }
       }
-    } catch (e) {
-      toast("Falha de conexão ao disparar", A.red, "warning");
+    } catch (error) {
+      setCampaignStatus("uncertain");
+      setCampaignOutcome({ segment: submittedSegment, error: "A conexão foi interrompida antes de confirmar o resultado." });
+    } finally {
+      setWizEnviando(false);
+      setWizStep(3);
     }
-    setWizEnviando(false);
   };
+
+  const dialogTitle = campaignStatus === "ready"
+    ? `Campanha · ${segmentoAtual.label}`
+    : `Resultado da campanha · ${dialogSegmentLabel}`;
   return (
-    <div style={{display:"flex",flexDirection:"column",gap:S.lg}}>
-      <div style={{display:"flex",gap:S.md}}>
-        {[{l:"Retenção",v:"87%",c:A.green,d:"+3% mês"},{l:"Reativações",v:"8",c:A.purple,d:"Este mês"},
-          {l:"No-show",v:"4.2%",c:A.amber,d:"-1% mês"},{l:"Automações",v:"3",c:A.cyan,d:"1 pausada"}].map((st,i)=>(
-          <Card key={i} style={{flex:1}}>
-            <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:4}}>{st.l}</div>
-            <div style={{color:st.c,fontSize:20,fontWeight:800,fontFamily:SHARED.fontMono}}>{st.v}</div>
-            <div style={{color:A.textMuted,fontSize:9,marginTop:3}}>{st.d}</div>
-          </Card>
-        ))}
-      </div>
-      <div style={{display:"flex",gap:S.md}}>
-        <div style={{flex:1}}>
-          <Card pad={false}>
-            <div style={{padding:`${S.md}px ${S.xl}px`,borderBottom:`1px solid ${A.border}`}}>
-              <div style={{color:A.textPri,fontWeight:700,fontSize:13}}>Segmentação Inteligente</div>
-              <div style={{color:A.textMuted,fontSize:10,marginTop:2}}>Classificação automática por comportamento · Motor ativo</div>
+    <div className="aq-page aq-crm-page">
+      <header className="aq-page-head aq-crm-page-head">
+        <div>
+          <h1>CRM</h1>
+          <p>{isConnected ? `${clientes.length} clientes nos dados conectados.` : `${clientes.length} registros de demonstração; os indicadores e exemplos não representam dados ao vivo.`}</p>
+        </div>
+        <button className="aq-btn aq-primary" type="button" onClick={openCampaign} disabled={!clientesSegmento.length && campaignStatus === "ready"}>
+          {campaignStatus === "ready" ? "Criar campanha" : "Ver resultado"}
+        </button>
+      </header>
+
+      {!isConnected && <div className="aq-crm-source-note" role="note">
+        <Ico n="activity" size={17}/>
+        <p>{ENV.hasBackend ? "Entre no painel conectado para usar dados atuais. Esta visualização está em modo de demonstração." : "Modo demonstração: segmentos e clientes abaixo usam dados locais; campanhas não enviam mensagens sem backend conectado."}</p>
+      </div>}
+
+      <div className="aq-crm-layout">
+        <ShadcnCard size="sm" className="aq-crm-segments-card" role="region" aria-labelledby="aq-crm-segments-title">
+          <ShadcnCardHeader className="aq-crm-card-header">
+            <div className="aq-shadcn-card-heading">
+              <ShadcnCardTitle id="aq-crm-segments-title">Segmentos de clientes</ShadcnCardTitle>
+              <ShadcnCardDescription>{isConnected ? "Classificação calculada a partir dos dados do painel." : "Contagens calculadas sobre a base demonstrativa."}</ShadcnCardDescription>
             </div>
-            <div style={{display:"flex",borderBottom:`1px solid ${A.border}`}}>
-              {segmentos.map(s=>(
-                <div key={s.id} onClick={()=>setSeg(s.id)} style={{flex:1,padding:"10px 12px",cursor:"pointer",textAlign:"center",
-                  borderBottom:`2px solid ${seg===s.id?s.color:"transparent"}`,
-                  background:seg===s.id?`${s.color}07`:"transparent",transition:`all ${M.micro}`}}>
-                  <div style={{color:seg===s.id?s.color:A.textSec,fontSize:11,fontWeight:seg===s.id?700:400}}>{s.label}</div>
-                  <div style={{color:seg===s.id?s.color:A.textMuted,fontSize:18,fontWeight:800,fontFamily:SHARED.fontMono}}>{s.count}</div>
-                </div>
-              ))}
-            </div>
-            <div style={{padding:`${S.sm}px ${S.xl}px`}}>
-              <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,marginBottom:S.sm}}>
-                <div style={{color:A.textMuted,fontSize:10}}>{segmentos.find(s=>s.id===seg)?.desc}</div>
-                <Btn variant="secondary" size="sm" onClick={()=>{ setWizStep(1); setWizOpen(true); }}>📣 Campanha</Btn>
-              </div>
-              {getClientes(seg).map((c,i)=>{
-                const pr=BE.prioridade(c.score);
-                return (
-                  <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"10px 0",borderBottom:i<getClientes(seg).length-1?`1px solid ${A.border}`:"none"}}>
-                    <Avatar nome={c.nome} size={32} color={pr.color}/>
-                    <div style={{flex:1}}>
-                      <div style={{color:A.textPri,fontSize:12,fontWeight:600}}>{c.nome}</div>
-                      <div style={{color:A.textSec,fontSize:10}}>{c.visitas} visitas · {c.diasSemVisitar}d sem visitar</div>
-                    </div>
-                    <ScoreDot score={c.score}/>
-                    <Btn variant="secondary" size="sm" onClick={()=>{
-                      const msgs={risco:`Sinal enviado para ${c.nome}`,reativacao:`Proposta de recorrência enviada para ${c.nome}`,vip:`Oferta VIP enviada para ${c.nome}`,novos:`Boas-vindas enviado para ${c.nome}`};
-                      toast(msgs[seg]||`Ação enviada para ${c.nome}`, seg==="risco"?A.red:seg==="vip"?A.cyan:A.purple,"spark");
-                    }}>Ação</Btn>
-                  </div>
-                );
+            <ShadcnCardAction>
+              <button className="aq-btn aq-primary" type="button" onClick={openCampaign} disabled={!clientesSegmento.length && campaignStatus === "ready"}>
+                {campaignStatus === "ready" ? "Nova campanha" : "Ver resultado"}
+              </button>
+            </ShadcnCardAction>
+          </ShadcnCardHeader>
+          <ShadcnCardContent className="aq-crm-card-content">
+            <div className="aq-crm-segments" role="group" aria-label="Selecionar segmento de clientes">
+              {segmentos.map(segmento => {
+                const count = clientes.filter(segmento.match).length;
+                return <button key={segmento.id} className="aq-crm-segment" type="button" aria-pressed={seg === segmento.id}
+                  onClick={() => setSeg(segmento.id)} disabled={segmentLocked} style={{ "--aq-crm-segment-color": segmento.color }}>
+                  <span>{segmento.label}</span><strong>{count}</strong>
+                </button>;
               })}
-              {getClientes(seg).length===0&&<div style={{color:A.textMuted,fontSize:11,padding:"12px 0",textAlign:"center"}}>Nenhum cliente neste segmento.</div>}
             </div>
-          </Card>
-        </div>
-        <div style={{width:310,flexShrink:0}}>
-          <Card>
-            <SectionHead title="Automações" sub="Motor comportamental" action={<Btn variant="secondary" size="sm">+ Nova</Btn>}/>
-            <div style={{display:"flex",flexDirection:"column",gap:S.sm}}>
-              {automacoes.map((a,i)=>(
-                <div key={i} style={{background:A.bg3,border:`1px solid ${a.status==="ativo"?A.green+"20":A.border}`,borderRadius:R.md,padding:"10px 12px"}}>
-                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:4}}>
-                    <div style={{color:A.textPri,fontSize:11,fontWeight:600,flex:1,marginRight:8}}>{a.titulo}</div>
-                    <Badge color={a.status==="ativo"?A.green:A.amber} dot>{a.status==="ativo"?"Ativo":"Pausado"}</Badge>
+
+            <div className="aq-crm-current-segment">
+              <div className="aq-crm-current-copy">
+                <h2>{segmentoAtual.label}</h2>
+                <p>{segmentoAtual.desc}</p>
+              </div>
+              <div className="aq-crm-count-note" aria-live="polite">{clientesSegmento.length} {clientesSegmento.length === 1 ? "cliente" : "clientes"}</div>
+            </div>
+
+            {clientesSegmento.length ? <ul className="aq-crm-client-list" aria-label={`Clientes no segmento ${segmentoAtual.label}`}>
+              {clientesSegmento.map((cliente, index) => {
+                const priority = BE.prioridade(cliente.score);
+                const telefoneAusente = !String(cliente.telefone || cliente.tel || "").trim();
+                return <li className="aq-crm-client" key={cliente.id ?? cliente.telefone ?? `${cliente.nome}-${index}`}>
+                  <Avatar nome={String(cliente.nome || "Cliente")} size={34} color={priority.color}/>
+                  <div className="aq-crm-client-copy">
+                    <strong>{cliente.nome || "Cliente sem nome"}</strong>
+                    <span>{Number(cliente.visitas) || 0} {Number(cliente.visitas) === 1 ? "visita" : "visitas"} · {Number(cliente.diasSemVisitar) || 0} dias sem visitar</span>
+                    <span className="aq-crm-client-flags">
+                      {isBlocked(cliente) && <Badge color={A.red}>Bloqueado</Badge>}
+                      {telefoneAusente && <Badge color={A.amber}>Sem telefone</Badge>}
+                    </span>
                   </div>
-                  <div style={{color:A.textMuted,fontSize:9}}>Disparo: {a.disparo} · Última: {a.ultima} · {a.enviados} enviados</div>
-                </div>
-              ))}
+                  <span className="aq-crm-score" aria-label={`Score ${Number(cliente.score) || 0}`}><ScoreDot score={Number(cliente.score) || 0}/></span>
+                </li>;
+              })}
+            </ul> : <div className="aq-crm-empty" role="status">
+              <h3>Este segmento está vazio</h3>
+              <p>{isConnected ? "Não há clientes que correspondam a estes critérios nos dados conectados." : "Nenhum cliente de demonstração corresponde a estes critérios. Selecione outro segmento para continuar."}</p>
+            </div>}
+          </ShadcnCardContent>
+        </ShadcnCard>
+
+        <ShadcnCard size="sm" className="aq-crm-automation-card" role="region" aria-labelledby="aq-crm-automation-title">
+          <ShadcnCardHeader className="aq-crm-card-header">
+            <div className="aq-shadcn-card-heading">
+              <ShadcnCardTitle id="aq-crm-automation-title">Automações</ShadcnCardTitle>
+              <ShadcnCardDescription>{isConnected ? "Execução não consultada por esta conexão." : "Exemplos ilustrativos · modo demonstração"}</ShadcnCardDescription>
             </div>
-          </Card>
-        </div>
+          </ShadcnCardHeader>
+          <ShadcnCardContent className="aq-crm-card-content">
+            {isConnected ? <div className="aq-crm-empty" role="status">
+              <h3>Dados de automação indisponíveis</h3>
+              <p>Esta conexão ainda não fornece status, agenda ou resultados de automações. Nenhuma execução é exibida como ativa.</p>
+            </div> : <>
+              <p className="aq-crm-demo-label"><Badge color={A.amber} dot>Exemplos demonstrativos</Badge></p>
+              <ul className="aq-crm-automation-list">
+                {automacoesDemo.map(item => <li key={item.title}>
+                  <strong>{item.title}</strong>
+                  <span>{item.trigger}</span>
+                  <small>Não configurado nem executado pelo painel.</small>
+                </li>)}
+              </ul>
+            </>}
+          </ShadcnCardContent>
+        </ShadcnCard>
       </div>
-      {wizOpen && (
-        <div onClick={()=>!wizEnviando && setWizOpen(false)} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000,padding:S.lg}}>
-          <div onClick={e=>e.stopPropagation()} style={{width:"100%",maxWidth:460,maxHeight:"90vh",overflowY:"auto"}}>
-            <Card>
-              <SectionHead title={`📣 Campanha · ${segmentos.find(s=>s.id===seg)?.label||""}`} sub={`Passo ${wizStep} de 3 · ${getClientes(seg).filter(c=>c.telefone).length} com WhatsApp`}/>
-              {wizStep===1 && (
-                <div style={{display:"flex",flexDirection:"column",gap:S.md}}>
-                  <div style={{color:A.textSec,fontSize:12,lineHeight:1.5}}>Você vai enviar uma mensagem por WhatsApp para os clientes do segmento <b style={{color:A.textPri}}>{segmentos.find(s=>s.id===seg)?.label}</b>.</div>
-                  <div style={{background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"12px 14px"}}>
-                    <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em"}}>Destinatários com WhatsApp</div>
-                    <div style={{color:A.textPri,fontSize:24,fontWeight:800,fontFamily:SHARED.fontMono}}>{getClientes(seg).filter(c=>c.telefone).length}</div>
-                    {getClientes(seg).filter(c=>!c.telefone).length>0 && <div style={{color:A.amber,fontSize:10,marginTop:2}}>{getClientes(seg).filter(c=>!c.telefone).length} sem telefone — não recebem</div>}
-                  </div>
-                  <div style={{display:"flex",justifyContent:"flex-end",gap:S.sm}}>
-                    <Btn variant="ghost" size="sm" onClick={()=>setWizOpen(false)}>Cancelar</Btn>
-                    <Btn size="sm" onClick={()=>setWizStep(2)}>Próximo</Btn>
-                  </div>
-                </div>
-              )}
-              {wizStep===2 && (
-                <div style={{display:"flex",flexDirection:"column",gap:S.md}}>
-                  <div>
-                    <div style={{color:A.textSec,fontSize:11,marginBottom:6}}>Toque para inserir variáveis:</div>
-                    <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
-                      {["{nome}","{data}","{servico}","{cupom}"].map(tag=>(
-                        <Btn key={tag} variant="secondary" size="sm" onClick={()=>setWizMsg(m=>m+" "+tag)}>{tag}</Btn>
-                      ))}
-                    </div>
-                  </div>
-                  <textarea value={wizMsg} onChange={e=>setWizMsg(e.target.value)} rows={5}
-                    style={{width:"100%",resize:"vertical",padding:"12px 14px",fontSize:13,lineHeight:1.5,borderRadius:R.md,border:`1px solid ${A.border}`,background:A.bg3,color:A.textPri,fontFamily:SHARED.fontAdmin,outline:"none",boxSizing:"border-box"}}/>
-                  <div>
-                    <div style={{color:A.textSec,fontSize:11,marginBottom:6}}>Cupom (opcional) — entra no lugar de {"{cupom}"}</div>
-                    <TextInput value={wizCupom} onChange={setWizCupom} placeholder="Ex.: VOLTA10"/>
-                  </div>
-                  <div style={{background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"12px 14px"}}>
-                    <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:6}}>Prévia (1º cliente)</div>
-                    <div style={{color:A.textPri,fontSize:12,lineHeight:1.5,whiteSpace:"pre-wrap"}}>{renderTpl(wizMsg, getClientes(seg)[0]) || "—"}</div>
-                  </div>
-                  <div style={{display:"flex",justifyContent:"space-between",gap:S.sm}}>
-                    <Btn variant="ghost" size="sm" onClick={()=>setWizStep(1)}>Voltar</Btn>
-                    <Btn size="sm" onClick={()=>setWizStep(3)} disabled={!wizMsg.trim()}>Próximo</Btn>
-                  </div>
-                </div>
-              )}
-              {wizStep===3 && (
-                <div style={{display:"flex",flexDirection:"column",gap:S.md}}>
-                  <div style={{color:A.textSec,fontSize:12,lineHeight:1.5}}>Confirmar envio para <b style={{color:A.textPri}}>{getClientes(seg).filter(c=>c.telefone).length}</b> cliente(s) do segmento <b style={{color:A.textPri}}>{segmentos.find(s=>s.id===seg)?.label}</b>?</div>
-                  <div style={{background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"12px 14px"}}>
-                    <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:6}}>Mensagem (prévia)</div>
-                    <div style={{color:A.textPri,fontSize:12,lineHeight:1.5,whiteSpace:"pre-wrap"}}>{renderTpl(wizMsg, getClientes(seg)[0]) || wizMsg}</div>
-                  </div>
-                  {!ENV.hasBackend && <div style={{color:A.amber,fontSize:11}}>Modo demonstração — conecte o backend para disparar de verdade.</div>}
-                  <div style={{display:"flex",justifyContent:"space-between",gap:S.sm}}>
-                    <Btn variant="ghost" size="sm" onClick={()=>setWizStep(2)} disabled={wizEnviando}>Voltar</Btn>
-                    <Btn size="sm" onClick={dispararCampanha} disabled={wizEnviando}>{wizEnviando?"Enviando…":"📣 Disparar agora"}</Btn>
-                  </div>
-                </div>
-              )}
-            </Card>
+
+      {wizOpen && <AdminDialog title={dialogTitle} variant="aq-crm-dialog" onClose={() => setWizOpen(false)} busy={wizEnviando}>
+        <div className="aq-dialog-body aq-crm-dialog-body" aria-busy={wizEnviando}>
+          <div className="aq-crm-steps" aria-label={`Etapa ${wizStep} de 3`}>
+            {["Público", "Mensagem", "Confirmação"].map((label, index) => <span key={label} aria-current={wizStep === index + 1 ? "step" : undefined}>
+              <strong>{index + 1}</strong>{label}
+            </span>)}
           </div>
+
+          {wizStep === 1 && <div className="aq-crm-step-content">
+            <p className="aq-crm-step-intro">Revise o público antes de escrever a mensagem. Bloqueados e clientes sem telefone ficam fora do envio.</p>
+            <label className="aq-crm-field" htmlFor={audienceId}>
+              <span>Segmento da campanha</span>
+              <select className="aq-input" id={audienceId} value={seg} onChange={event => { setSeg(event.target.value); setCampaignFeedback(""); }} disabled={segmentLocked}>
+                {segmentos.map(segmento => <option key={segmento.id} value={segmento.id}>{segmento.label} · {clientes.filter(segmento.match).length}</option>)}
+              </select>
+            </label>
+            <section className="aq-crm-audience-summary" aria-labelledby="aq-crm-audience-title">
+              <div><h3 id="aq-crm-audience-title">Público que receberá a solicitação</h3><strong>{elegiveis.length}</strong></div>
+              <p>{segmentoAtual.label} · {clientesSegmento.length} no segmento · até {limiteLote} por lote</p>
+              {(blocked > 0 || withoutPhone > 0) && <p className="aq-crm-exclusion-note">{blocked} bloqueados e {withoutPhone} sem telefone não entram no público. As categorias podem se sobrepor.</p>}
+              {excedentes > 0 && <p className="aq-crm-exclusion-note">{excedentes} elegíveis adicionais ficam para outro lote; esta solicitação inclui os primeiros {limiteLote}.</p>}
+              {elegiveis.length > 0 && <ul className="aq-crm-recipient-preview" aria-label="Amostra de destinatários">
+                {clientNameList.map((nome, index) => <li key={`${nome}-${index}`}>{nome}</li>)}
+                {elegiveis.length > clientNameList.length && <li>e mais {elegiveis.length - clientNameList.length}</li>}
+              </ul>}
+            </section>
+            {!ENV.hasBackend && <p className="aq-crm-inline-note" role="note">Modo demonstração: você pode revisar o público, mas nenhum envio está disponível.</p>}
+            {campaignFeedback && <p className="aq-crm-feedback aq-crm-feedback-error" role="alert">{campaignFeedback}</p>}
+            <div className="aq-crm-dialog-actions">
+              <button className="aq-btn" type="button" onClick={() => setWizOpen(false)}>Cancelar</button>
+              <button className="aq-btn aq-primary" type="button" onClick={() => { setCampaignFeedback(""); setWizStep(2); }} disabled={!elegiveis.length}>Próximo: mensagem</button>
+            </div>
+          </div>}
+
+          {wizStep === 2 && <div className="aq-crm-step-content">
+            <div className="aq-crm-field">
+              <span id="aq-crm-tags-label">Inserir variável na mensagem</span>
+              <div className="aq-crm-tags" role="group" aria-labelledby="aq-crm-tags-label">
+                {["{nome}", "{data}", "{servico}", "{cupom}"].map(tag => <button className="aq-btn" key={tag} type="button" onClick={() => insertTag(tag)}>Inserir {tag}</button>)}
+              </div>
+            </div>
+            <label className="aq-crm-field" htmlFor={messageId}>
+              <span>Mensagem da campanha</span>
+              <textarea className="aq-input aq-crm-message-input" id={messageId} value={wizMsg} onChange={event => setWizMsg(event.target.value)} rows={5} maxLength={900}/>
+              <small>{wizMsg.length}/900 caracteres antes da personalização. O backend limita cada mensagem a 900 caracteres.</small>
+            </label>
+            <label className="aq-crm-field" htmlFor={couponId}>
+              <span>Cupom opcional</span>
+              <input className="aq-input" id={couponId} type="text" value={wizCupom} onChange={event => setWizCupom(event.target.value)} placeholder="Ex.: VOLTA10" autoComplete="off"/>
+            </label>
+            <section className="aq-crm-message-preview" aria-labelledby="aq-crm-message-preview-title">
+              <h3 id="aq-crm-message-preview-title">Prévia personalizada · {elegiveis[0]?.nome || "sem destinatários"}</h3>
+              <p>{messagePreview || (elegiveis.length ? "A prévia está vazia. Escreva a mensagem antes de continuar." : "Nenhum destinatário elegível neste segmento.")}</p>
+            </section>
+            {emptyMessageCount > 0 && <p className="aq-crm-feedback aq-crm-feedback-error" role="alert">{emptyMessageCount} mensagem(ns) ficariam vazias após personalizar. Ajuste o texto antes de continuar.</p>}
+            {campaignFeedback && <p className="aq-crm-feedback aq-crm-feedback-error" role="alert">{campaignFeedback}</p>}
+            <div className="aq-crm-dialog-actions aq-crm-dialog-actions-split">
+              <button className="aq-btn" type="button" onClick={() => setWizStep(1)}>Voltar ao público</button>
+              <button className="aq-btn aq-primary" type="button" onClick={() => { setCampaignFeedback(""); setWizStep(3); }} disabled={!wizMsg.trim() || !elegiveis.length || emptyMessageCount > 0}>Revisar envio</button>
+            </div>
+          </div>}
+
+          {wizStep === 3 && <div className="aq-crm-step-content">
+            {campaignStatus === "ready" ? <>
+              <p className="aq-crm-step-intro">Confirme o público, a mensagem personalizada e a origem dos dados. O envio só acontece ao pressionar o botão abaixo.</p>
+              <section className="aq-crm-audience-summary" aria-labelledby="aq-crm-confirm-title">
+                <div><h3 id="aq-crm-confirm-title">Solicitação de envio</h3><strong>{elegiveis.length}</strong></div>
+                <p>Somente {segmentoAtual.label}; {blocked} bloqueados e {withoutPhone} sem telefone ficam excluídos.</p>
+                {excedentes > 0 && <p className="aq-crm-exclusion-note">Este lote não inclui {excedentes} elegíveis adicionais.</p>}
+                {clientNameList.length > 0 && <p className="aq-crm-recipient-names">{clientNameList.join(" · ")}{elegiveis.length > clientNameList.length ? ` · +${elegiveis.length - clientNameList.length}` : ""}</p>}
+              </section>
+              <section className="aq-crm-message-preview" aria-labelledby="aq-crm-confirm-message-title">
+                <h3 id="aq-crm-confirm-message-title">Mensagem para {elegiveis[0]?.nome || "o primeiro cliente"}</h3>
+                <p>{messagePreview || "Nenhuma mensagem para pré-visualizar."}</p>
+                {wizCupom.trim() && <small>Cupom inserido: {wizCupom.trim()}</small>}
+              </section>
+              {campaignFeedback && <p className="aq-crm-feedback aq-crm-feedback-error" role="alert">{campaignFeedback}</p>}
+              {!ENV.hasBackend && <p className="aq-crm-inline-note" role="note">Sem backend configurado: o botão de envio fica indisponível e nenhuma mensagem sai do modo demonstração.</p>}
+              {reauthRequired && <label className="aq-crm-field" htmlFor={`${audienceId}-admin-key`}>
+                <span>Chave de administrador</span>
+                <input className="aq-input" id={`${audienceId}-admin-key`} type="password" value={reauthKey} onChange={event => setReauthKey(event.target.value)} autoComplete="current-password"/>
+                <small>Usada somente para esta autorização. A mensagem e o cupom permanecem neste rascunho.</small>
+              </label>}
+              <div className="aq-crm-dialog-actions aq-crm-dialog-actions-split">
+                <button className="aq-btn" type="button" onClick={() => setWizStep(2)}>Voltar à mensagem</button>
+                <button className="aq-btn aq-primary" type="button" onClick={() => void dispararCampanha(reauthRequired ? reauthKey : campaignKey)} disabled={!ENV.hasBackend || !elegiveis.length || !wizMsg.trim() || emptyMessageCount > 0 || (reauthRequired && !reauthKey.trim())}>
+                  {reauthRequired ? "Autorizar e enviar" : `Enviar para ${elegiveis.length} ${elegiveis.length === 1 ? "cliente" : "clientes"}`}
+                </button>
+              </div>
+            </> : <>
+              <div className="aq-crm-result" role={campaignStatus === "sent" || campaignStatus === "none" || campaignStatus === "pending" ? "status" : "alert"} aria-live="polite">
+                {campaignStatus === "pending" && <><h3>Solicitação pendente</h3><p>Enviando para o backend… Aguarde a confirmação antes de fechar esta janela.</p></>}
+                {campaignStatus === "auth" && <><h3>Autorização necessária</h3><p>{campaignFeedback || "A chave está inválida ou o perfil atual não tem permissão. Nenhuma mensagem foi enviada."}</p></>}
+                {campaignStatus === "sent" && <><h3>Resultado confirmado pelo servidor</h3><p>O backend reportou {campaignOutcome?.enviados || 0} {campaignOutcome?.enviados === 1 ? "mensagem enviada" : "mensagens enviadas"}. Isso não confirma a entrega em cada aparelho.</p></>}
+                {campaignStatus === "none" && <><h3>Nenhuma mensagem reportada</h3><p>O backend informou que nenhum destinatário foi enviado e que {campaignOutcome?.ignorados || 0} foram ignorados.</p></>}
+                {campaignStatus === "partial" && <><h3>Resultado parcial</h3><p>O backend reportou {campaignOutcome?.enviados || 0} enviadas e {campaignOutcome?.ignorados || 0} ignoradas de {campaignOutcome?.solicitados || 0} solicitadas{campaignOutcome?.truncado ? "; o lote foi limitado pelo servidor" : ""}. Um novo envio pode duplicar mensagens já processadas.</p></>}
+                {campaignStatus === "uncertain" && <><h3>Resultado não confirmado</h3><p>{campaignOutcome?.error || "Não foi possível confirmar o resultado."} Confira a operação no servidor antes de preparar outro envio; uma nova solicitação pode duplicar mensagens.</p></>}
+              </div>
+              {campaignStatus === "auth" && <label className="aq-crm-field" htmlFor={`${audienceId}-admin-key`}>
+                <span>Chave de administrador</span>
+                <input className="aq-input" id={`${audienceId}-admin-key`} type="password" value={reauthKey} onChange={event => setReauthKey(event.target.value)} autoComplete="current-password"/>
+                <small>O servidor recusou a tentativa antes do envio. O rascunho continua disponível para nova tentativa.</small>
+              </label>}
+              <div className="aq-crm-dialog-actions aq-crm-result-actions">
+                <button className="aq-btn" type="button" onClick={() => setWizOpen(false)} disabled={wizEnviando}>Fechar</button>
+                {campaignStatus === "auth" && <button className="aq-btn aq-primary" type="button" onClick={() => void dispararCampanha(reauthKey)} disabled={!reauthKey.trim() || wizEnviando}>Tentar novamente</button>}
+                {["partial", "uncertain"].includes(campaignStatus) ? <div className="aq-crm-review-check">
+                  <label htmlFor={reviewId}><input id={reviewId} type="checkbox" checked={reviewedOutcome} onChange={event => setReviewedOutcome(event.target.checked)}/><span>Revisei o resultado e entendo que um novo envio pode duplicar mensagens.</span></label>
+                  <button className="aq-btn aq-primary" type="button" onClick={startNewCampaign} disabled={!reviewedOutcome}>Preparar outra campanha</button>
+                </div> : ["sent", "none"].includes(campaignStatus) && <button className="aq-btn aq-primary" type="button" onClick={startNewCampaign}>Preparar outra campanha</button>}
+              </div>
+            </>}
+          </div>}
         </div>
-      )}
+      </AdminDialog>}
     </div>
   );
 };
@@ -3096,310 +3295,569 @@ const CaixaPage = () => {
 
 // ─── LOYALTY PAGE ─────────────────────────────────────────────────────────
 const LoyaltyPage = () => {
-  const toast = useToast();
-  useStore(configStore);                    // re-renderiza quando a config muda
+  const config = useStore(configStore) || DEFAULT_CONFIG;
   const [aba, setAba] = useState("niveis");
-  const fid = getFidelidade();              // fonte única (mesma do cliente)
-
-  // atalho para salvar a fidelidade no store persistente (cai no cliente na hora)
-  const setFid = (patch) => configStore.set(c => ({ ...c, fidelidade: { ...getFidelidade(), ...patch } }));
-  const sorteio = (configStore.get() || {}).sorteio || DEFAULT_CONFIG.sorteio;
-  const setSorteio = (patch) => configStore.set(c => ({ ...c, sorteio: { ...(c.sorteio || DEFAULT_CONFIG.sorteio), ...patch } }));
-  // salva fidelidade/sorteio NO SERVIDOR (o store local não basta — o backend é a fonte do nível)
-  const salvarFidBackend = async () => {
-    const c = configStore.get();
-    const payload = { barbearia:c.barbearia, servicos:c.servicos, barbeiros:c.barbeiros||[], horarios:c.horarios, operacao:c.operacao, fidelidade:c.fidelidade, descontos:c.descontos, metas:c.metas, sorteio:c.sorteio, projeto:c.projeto, produtos:c.produtos };
-    if(!ENV.hasBackend){ toast("Salvo localmente (demonstração)", A.green, "check"); return; }
-    const key = window.prompt("Chave de admin (ADMIN_KEY) para salvar no servidor:");
-    if(!key){ toast("Salvamento cancelado", A.textSec, "warning"); return; }
-    try { const r = await api.salvarConfig(key, payload); toast(r&&r.success?"Fidelidade salva no servidor ✓ (já vale pro cliente)":(r&&(r.error||r.erro))||"Chave recusada", r&&r.success?A.green:A.amber, r&&r.success?"check":"warning"); }
-    catch(e){ toast("Falha de rede ao salvar", A.red, "warning"); }
-  };
-
-  const niveisConfig = fid.niveis;
-  const recompensas  = fid.recompensas;
   const [editNivel, setEditNivel] = useState(null);
   const [editRecomp, setEditRecomp] = useState(null);
-  const topClientes = DB.clientes.slice().sort((a,b)=>b.gasto-a.gasto).slice(0,5);
+  const [saveFeedback, setSaveFeedback] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const lastSavedSnapshotRef = useRef(null);
+  const tabRefs = useRef({});
+  const idPrefix = useId();
+  const fid = getFidelidade();
+  const sorteio = config.sorteio || DEFAULT_CONFIG.sorteio;
+  const niveisConfig = fid.niveis;
+  const recompensas = fid.recompensas;
+  const tabs = [
+    { id:"niveis", label:"Níveis" },
+    { id:"recompensas", label:"Recompensas" },
+    { id:"sorteio", label:"Sorteio" },
+    { id:"top", label:"Top clientes" },
+  ];
+  const clientes = Array.isArray(DB.clientes) ? DB.clientes : [];
+  const temClientesAoVivo = ENV.hasBackend && Boolean(liveDataStore.get());
+  const dadosDemo = !temClientesAoVivo;
+  const ranking = clientes
+    .filter(cliente => Number(cliente.gasto) > 0)
+    .sort((a, b) => Number(b.gasto) - Number(a.gasto))
+    .slice(0, 5);
+  const rankingSemGasto = temClientesAoVivo && clientes.length > 0 && ranking.length === 0;
+  const nivelDoCliente = cliente => temClientesAoVivo
+    ? (cliente.fidelidade?.nivel || cliente.nivel)
+    : (cliente.visitas == null ? cliente.nivel : BE.calcNivel(cliente.visitas));
 
-  // liga/desliga o programa inteiro (oculta tudo do cliente)
-  const togglePrograma = () => {
-    setFid({ ativo: !fid.ativo });
-    toast(fid.ativo ? "Fidelidade DESATIVADA (oculta do cliente)" : "Fidelidade ATIVADA (visível ao cliente)", fid.ativo ? A.amber : A.green, fid.ativo ? "lock" : "check");
+  const marcarRascunhoAlterado = () => {
+    setSaveFeedback(previous => {
+      if (previous?.kind === "saving" || previous?.kind === "authorizing") return previous;
+      return lastSavedSnapshotRef.current ? { kind:"newer" } : null;
+    });
   };
-  const toggleRebaixamento = () => {
-    setFid({ rebaixamentoAtivo: !fid.rebaixamentoAtivo });
-    toast(fid.rebaixamentoAtivo ? "Rebaixamento por falta desligado" : "Rebaixamento por falta ligado", A.cyan, "check");
+  const setFid = (patch) => {
+    configStore.set(current => {
+      const currentFid = getFidelidade();
+      return { ...current, fidelidade: { ...currentFid, ...patch } };
+    });
+    marcarRascunhoAlterado();
+  };
+  const setSorteio = (patch) => {
+    configStore.set(current => ({
+      ...current,
+      sorteio: { ...(current.sorteio || DEFAULT_CONFIG.sorteio), ...patch },
+    }));
+    marcarRascunhoAlterado();
+  };
+  const salvarFidBackend = async (pedirNovaChave = false) => {
+    if (savingRef.current) return;
+    if (!ENV.hasBackend) {
+      setSaveFeedback({ kind:"demo" });
+      return;
+    }
+
+    savingRef.current = true;
+    setSaving(true);
+    setSaveFeedback({ kind:"authorizing" });
+    try {
+      let key = pedirNovaChave ? "" : adminKeyStore.get();
+      if (!key && typeof window !== "undefined") {
+        key = window.prompt("Chave de admin (ADMIN_KEY) para salvar no servidor:") || "";
+      }
+      if (!key) {
+        setSaveFeedback({ kind:"cancelled" });
+        return;
+      }
+
+      // Captura a configuração completa somente depois da credencial. Alterações
+      // posteriores ficam no rascunho e não são marcadas como enviadas por engano.
+      const snapshot = JSON.parse(JSON.stringify(configStore.get() || DEFAULT_CONFIG));
+      const snapshotText = JSON.stringify(snapshot);
+      const payload = {
+        barbearia:snapshot.barbearia,
+        servicos:snapshot.servicos,
+        barbeiros:snapshot.barbeiros || [],
+        horarios:snapshot.horarios,
+        operacao:snapshot.operacao,
+        fidelidade:snapshot.fidelidade,
+        descontos:snapshot.descontos,
+        metas:snapshot.metas,
+        sorteio:snapshot.sorteio,
+        projeto:snapshot.projeto,
+        produtos:snapshot.produtos,
+      };
+      setSaveFeedback({ kind:"saving", snapshotText });
+      const response = await api.salvarConfig(key, payload);
+      if (response?._demo) {
+        setSaveFeedback({ kind:"error", message:"O servidor não confirmou o envio. O rascunho local foi mantido.", forcePrompt:false });
+      } else if (response?.success === true) {
+        lastSavedSnapshotRef.current = snapshotText;
+        const currentText = JSON.stringify(configStore.get() || DEFAULT_CONFIG);
+        setSaveFeedback(currentText === snapshotText ? { kind:"success" } : { kind:"newer" });
+      } else {
+        const code = response?.error || response?.erro || "";
+        const isAuthError = code === "admin_invalido" || code === "sem_permissao";
+        const message = code === "admin_invalido"
+          ? "A chave foi recusada. Informe outra chave e tente novamente."
+          : code === "sem_permissao"
+            ? "Esta credencial não tem permissão para salvar configurações. Use uma chave de administrador."
+            : code === "config_invalida"
+              ? "O servidor recusou a configuração. Confira os campos e tente novamente."
+              : "Não foi possível salvar a configuração. Confira a conexão e tente novamente.";
+        setSaveFeedback({ kind:"error", message, forcePrompt:isAuthError });
+      }
+    } catch (error) {
+      setSaveFeedback({ kind:"error", message:"Falha de conexão ao salvar. Confira a internet e tente novamente; o rascunho local foi mantido.", forcePrompt:false });
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
 
+  const togglePrograma = () => setFid({ ativo: !fid.ativo });
+  const toggleRebaixamento = () => setFid({ rebaixamentoAtivo: !fid.rebaixamentoAtivo });
   const salvarNivel = (idx, campo, valor) => {
-    const niveis = niveisConfig.map((n,i) => i===idx ? { ...n, [campo]: (campo==="min"||campo==="intervaloDias") ? Number(valor) : valor } : n);
+    const currentNiveis = getFidelidade().niveis;
+    const niveis = currentNiveis.map((nivel, i) =>
+      i === idx ? { ...nivel, [campo]: (campo === "min" || campo === "intervaloDias") ? Number(valor) : valor } : nivel
+    );
     setFid({ niveis });
   };
   const salvarBeneficios = (idx, textoLinhas) => {
-    const arr = String(textoLinhas).split("\n").map(s=>s.trim()).filter(Boolean);
-    const niveis = niveisConfig.map((n,i)=> i===idx ? { ...n, beneficios: arr } : n);
-    setFid({ niveis });
+    const currentNiveis = getFidelidade().niveis;
+    const beneficios = String(textoLinhas).split("\n").map(texto => texto.trim()).filter(Boolean);
+    setFid({ niveis: currentNiveis.map((nivel, i) => i === idx ? { ...nivel, beneficios } : nivel) });
   };
   const salvarRebaixRegra = (campo, valor) => {
-    setFid({ rebaixamento: { ...fid.rebaixamento, [campo]: Number(valor) } });
-  };
-
-  const toggleRecompensa = (id) => {
-    const r = recompensas.find(r=>r.id===id);
-    setFid({ recompensas: recompensas.map(x => x.id===id ? { ...x, ativo:!x.ativo } : x) });
-    toast(r?.ativo ? "Recompensa bloqueada (some do cliente)" : "Recompensa ativada", r?.ativo ? A.amber : A.green, r?.ativo ? "lock" : "check");
+    const currentFid = getFidelidade();
+    setFid({ rebaixamento: { ...currentFid.rebaixamento, [campo]: Number(valor) } });
   };
   const salvarRecompensa = (id, campo, valor) => {
-    setFid({ recompensas: recompensas.map(r => r.id===id ? { ...r, [campo]:valor } : r) });
+    const currentRewards = getFidelidade().recompensas;
+    setFid({ recompensas: currentRewards.map(recompensa => recompensa.id === id ? { ...recompensa, [campo]:valor } : recompensa) });
+  };
+  const toggleRecompensa = (id) => {
+    const currentRewards = getFidelidade().recompensas;
+    setFid({ recompensas: currentRewards.map(recompensa =>
+      recompensa.id === id ? { ...recompensa, ativo:!recompensa.ativo } : recompensa
+    ) });
+  };
+  const updatePrize = (index, patch) => {
+    const current = configStore.get() || DEFAULT_CONFIG;
+    const prizes = (current.sorteio?.premios || []).map((prize, i) => i === index ? { ...prize, ...patch } : prize);
+    setSorteio({ premios:prizes });
+  };
+  const removePrize = (index) => {
+    const current = configStore.get() || DEFAULT_CONFIG;
+    setSorteio({ premios:(current.sorteio?.premios || []).filter((_, i) => i !== index) });
+  };
+  const addPrize = () => {
+    const current = configStore.get() || DEFAULT_CONFIG;
+    setSorteio({ premios:[...(current.sorteio?.premios || []), { nome:"Novo prêmio", peso:10 }] });
+  };
+  const focusTab = (event, currentId) => {
+    let nextId = null;
+    const currentIndex = tabs.findIndex(tab => tab.id === currentId);
+    if (event.key === "ArrowRight") nextId = tabs[(currentIndex + 1) % tabs.length].id;
+    if (event.key === "ArrowLeft") nextId = tabs[(currentIndex - 1 + tabs.length) % tabs.length].id;
+    if (event.key === "Home") nextId = tabs[0].id;
+    if (event.key === "End") nextId = tabs[tabs.length - 1].id;
+    if (!nextId) return;
+    event.preventDefault();
+    setAba(nextId);
+    tabRefs.current[nextId]?.focus();
   };
 
+  const saveMessage = (() => {
+    if (saveFeedback?.kind === "authorizing") return "Aguardando a credencial de administrador.";
+    if (saveFeedback?.kind === "saving") {
+      const changedDuringSend = JSON.stringify(config) !== saveFeedback.snapshotText;
+      return changedDuringSend
+        ? "Enviando a versão capturada. Alterações feitas agora continuam no rascunho."
+        : "Enviando a configuração ao servidor…";
+    }
+    if (saveFeedback?.kind === "success") return "Servidor confirmou o recebimento da versão enviada.";
+    if (saveFeedback?.kind === "newer") return "Uma versão anterior foi enviada. Há alterações locais posteriores; envie novamente para atualizar o servidor.";
+    if (saveFeedback?.kind === "cancelled") return "Envio cancelado. O rascunho local foi mantido.";
+    if (saveFeedback?.kind === "demo") return "Modo demonstração: nada foi enviado. O rascunho permanece neste navegador.";
+    if (saveFeedback?.kind === "error") return saveFeedback.message;
+    if (!ENV.hasBackend) return "Modo demonstração: as edições ficam neste navegador. Configure o backend para habilitar o envio.";
+    return "As edições atualizam o rascunho local. Enviar ao servidor é uma ação separada.";
+  })();
+  const saveState = saveFeedback?.kind === "error" ? "error"
+    : saveFeedback?.kind === "success" ? "success"
+      : saveFeedback?.kind === "saving" || saveFeedback?.kind === "authorizing" ? "pending"
+        : saveFeedback?.kind === "newer" ? "changed" : "idle";
+  const totalPrizeWeight = (sorteio.premios || [])
+    .filter(prize => String(prize.nome || "").trim())
+    .reduce((sum, prize) => sum + (Number(prize.peso) || 1), 0);
+  const money = value => new Intl.NumberFormat("pt-BR", { style:"currency", currency:"BRL" }).format(Number(value) || 0);
+
   return (
-    <div style={{display:"flex",flexDirection:"column",gap:S.lg}}>
-      <div style={{display:"flex",gap:S.md}}>
-        {[{l:"Diamond VIP",v:DB.clientes.filter(c=>c.nivel==="Diamond VIP").length,c:A.cyan},
-          {l:"Ouro",v:DB.clientes.filter(c=>c.nivel==="Ouro").length,c:A.amber},
-          {l:"Prata",v:DB.clientes.filter(c=>c.nivel==="Prata").length,c:A.textSec},
-          {l:"Bronze",v:DB.clientes.filter(c=>c.nivel==="Bronze").length,c:"#B0814F"}].map((st,i)=>(
-          <Card key={i} style={{flex:1}}>
-            <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:4}}>{st.l}</div>
-            <div style={{color:st.c,fontSize:22,fontWeight:800,fontFamily:SHARED.fontMono}}>{st.v}</div>
-          </Card>
-        ))}
-      </div>
-
-      {/* CONTROLE MESTRE — liga/desliga o programa + regra de rebaixamento */}
-      <Card>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:S.md}}>
-          <div style={{display:"flex",alignItems:"center",gap:12}}>
-            <div onClick={togglePrograma} style={{cursor:"pointer",width:46,height:26,borderRadius:R.pill,position:"relative",
-              background:fid.ativo?A.green:A.border,transition:"all .2s",flexShrink:0}}>
-              <div style={{position:"absolute",top:3,left:fid.ativo?23:3,width:20,height:20,borderRadius:"50%",background:"#fff",transition:"all .2s"}}/>
-            </div>
-            <div>
-              <div style={{color:A.textPri,fontWeight:700,fontSize:13}}>Programa de Fidelidade {fid.ativo?"ATIVO":"DESATIVADO"}</div>
-              <div style={{color:A.textMuted,fontSize:10}}>{fid.ativo?"Níveis e recompensas aparecem para o cliente":"Tudo oculto do cliente — nada de fidelidade aparece no app"}</div>
-            </div>
-          </div>
+    <div className="aq-page aq-loyalty">
+      <header className="aq-page-head aq-loyalty-header">
+        <div>
+          <h1>Fidelização</h1>
+          <p>Gerencie os níveis, os benefícios e as regras do programa.</p>
         </div>
-        {fid.ativo && (
-          <div style={{marginTop:S.md,paddingTop:S.md,borderTop:`1px solid ${A.border}`,display:"flex",alignItems:"center",gap:14,flexWrap:"wrap"}}>
-            <div onClick={toggleRebaixamento} style={{cursor:"pointer",width:40,height:22,borderRadius:R.pill,position:"relative",
-              background:fid.rebaixamentoAtivo?A.cyan:A.border,transition:"all .2s",flexShrink:0}}>
-              <div style={{position:"absolute",top:2,left:fid.rebaixamentoAtivo?20:2,width:18,height:18,borderRadius:"50%",background:"#fff",transition:"all .2s"}}/>
-            </div>
-            <div style={{color:A.textPri,fontSize:12,fontWeight:600}}>Rebaixar por falta</div>
-            {fid.rebaixamentoAtivo && (
-              <div style={{display:"flex",alignItems:"center",gap:8,color:A.textMuted,fontSize:11}}>
-                <span>A cada</span>
-                <input type="number" min="1" value={fid.rebaixamento.faltas} onChange={e=>salvarRebaixRegra("faltas",e.target.value)}
-                  style={{width:52,background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.sm,padding:"4px 8px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontMono}}/>
-                <span>falta(s) em</span>
-                <input type="number" min="1" value={fid.rebaixamento.dias} onChange={e=>salvarRebaixRegra("dias",e.target.value)}
-                  style={{width:52,background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.sm,padding:"4px 8px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontMono}}/>
-                <span>dias → cai 1 nível</span>
-              </div>
-            )}
-          </div>
-        )}
-      </Card>
+        <span className="aq-loyalty-local-note">Rascunho local</span>
+      </header>
 
-      {/* Abas */}
-      <div style={{display:"flex",gap:6}}>
-        {[["niveis","🏆 Níveis"],["recompensas","🎁 Recompensas"],["sorteio","🎰 Sorteio"],["top","⭐ Top Clientes"]].map(([id,label])=>(
-          <button key={id} onClick={()=>setAba(id)} style={{
-            padding:"7px 16px",borderRadius:R.md,border:`1px solid ${aba===id?A.amber:A.border}`,
-            background:aba===id?`${A.amber}15`:A.bg3,color:aba===id?A.amber:A.textSec,
-            fontSize:11,fontWeight:600,cursor:"pointer",fontFamily:SHARED.fontSans}}>
-            {label}
-          </button>
-        ))}
-        <div style={{flex:1}}/>
-        <button onClick={salvarFidBackend} style={{padding:"7px 16px",borderRadius:R.md,border:`1px solid ${A.green}`,
-          background:`${A.green}15`,color:A.green,fontSize:11,fontWeight:600,cursor:"pointer",fontFamily:SHARED.fontSans}}>
-          Salvar no servidor
-        </button>
-      </div>
+      <section className="aq-loyalty-metrics" aria-label="Clientes por nível">
+        {niveisConfig.map((nivel, index) => {
+          const count = clientes.filter(cliente => nivelDoCliente(cliente) === nivel.label).length;
+          return (
+            <ShadcnCard className="aq-loyalty-stat" size="sm" key={nivel.id ?? nivel.label ?? index}>
+              <ShadcnCardHeader className="aq-loyalty-stat-header">
+                <ShadcnCardTitle>{nivel.label}</ShadcnCardTitle>
+              </ShadcnCardHeader>
+              <ShadcnCardContent className="aq-loyalty-stat-content">
+                <strong>{count}</strong>
+                <span>{count === 1 ? "cliente" : "clientes"}</span>
+              </ShadcnCardContent>
+            </ShadcnCard>
+          );
+        })}
+      </section>
 
-      {/* ABA NÍVEIS */}
-      {aba==="niveis" && (
-        <div style={{display:"flex",gap:S.md}}>
-          <Card style={{flex:1}}>
-            <SectionHead title="Configuração de Níveis" sub="Por frequência: a rotina (dias) de cada nível, medida numa janela móvel"/>
-            <div style={{display:"flex",gap:12,flexWrap:"wrap",background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"10px 12px",marginBottom:S.sm}}>
-              <div>
-                <div style={{color:A.textMuted,fontSize:9,marginBottom:4}}>Janela de medição (dias)</div>
-                <input type="number" value={fid.janelaDias||90} onChange={e=>setFid({janelaDias:Number(e.target.value)||90})}
-                  style={{width:70,background:A.bg2,border:`1px solid ${A.border}`,borderRadius:R.sm,padding:"5px 8px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontMono}}/>
-              </div>
-              <div>
-                <div style={{color:A.textMuted,fontSize:9,marginBottom:4}}>Sumiu &gt; X dias → cai 1 nível</div>
-                <input type="number" value={fid.quedaSumicoDias||30} onChange={e=>setFid({quedaSumicoDias:Number(e.target.value)||30})}
-                  style={{width:70,background:A.bg2,border:`1px solid ${A.border}`,borderRadius:R.sm,padding:"5px 8px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontMono}}/>
-              </div>
-              <div style={{flex:1,minWidth:160,alignSelf:"center",color:A.textSec,fontSize:10.5}}>
-                Ex.: Ouro a cada 7 dias ≈ {Math.floor((fid.janelaDias||90)/7)} visitas na janela. Não conta histórico antigo — sobe quem mantém a rotina, cai quem some.
-              </div>
-            </div>
-            <div style={{display:"flex",flexDirection:"column",gap:S.sm}}>
-              {niveisConfig.map((n,i)=>{
-                const count=DB.clientes.filter(c=>c.nivel===n.label).length;
-                const isEdit = editNivel===i;
-                return (
-                  <div key={i} style={{background:A.bg3,border:`1px solid ${n.cor}20`,borderRadius:R.lg,padding:"13px 15px"}}>
-                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
-                      <div style={{display:"flex",alignItems:"center",gap:10}}>
-                        <div style={{width:36,height:36,borderRadius:R.md,background:`${n.cor}15`,border:`1px solid ${n.cor}30`,
-                          display:"flex",alignItems:"center",justifyContent:"center",color:n.cor,fontSize:16}}>{n.icon}</div>
-                        <div>
-                          <div style={{color:n.cor,fontWeight:700,fontSize:13}}>{n.label}</div>
-                          {!isEdit && <div style={{color:A.textMuted,fontSize:9}}>Rotina: vir a cada {n.intervaloDias||30} dias</div>}
-                        </div>
-                      </div>
-                      <div style={{display:"flex",gap:6,alignItems:"center"}}>
-                        <div style={{textAlign:"right",marginRight:8}}>
-                          <div style={{color:A.textPri,fontSize:18,fontWeight:800,fontFamily:SHARED.fontMono}}>{count}</div>
-                          <div style={{color:A.textMuted,fontSize:9}}>clientes</div>
-                        </div>
-                        <button onClick={()=>setEditNivel(isEdit?null:i)} style={{
-                          padding:"4px 10px",borderRadius:R.sm,border:`1px solid ${isEdit?A.green:A.border}`,
-                          background:isEdit?`${A.green}15`:A.bg2,color:isEdit?A.green:A.textSec,
-                          fontSize:10,cursor:"pointer",fontFamily:SHARED.fontSans}}>
-                          {isEdit?"✓ Salvar":"✏️ Editar"}
-                        </button>
-                      </div>
-                    </div>
-                    {isEdit && (
-                      <div style={{background:A.bg2,borderRadius:R.md,padding:"12px",marginBottom:10,display:"flex",gap:12,flexWrap:"wrap"}}>
-                        <div>
-                          <div style={{color:A.textMuted,fontSize:9,marginBottom:4}}>Rotina: vir a cada (dias)</div>
-                          <input type="number" value={n.intervaloDias||30} onChange={e=>salvarNivel(i,"intervaloDias",e.target.value)}
-                            style={{width:70,background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.sm,
-                              padding:"5px 8px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontMono}}/>
-                        </div>
-                        <div style={{flex:1,minWidth:120}}>
-                          <div style={{color:A.textMuted,fontSize:9,marginBottom:4}}>Benefícios (separados por vírgula)</div>
-                          <input type="text" value={n.beneficios.join(", ")}
-                            onChange={e=>salvarNivel(i,"beneficios",e.target.value.split(",").map(b=>b.trim()).filter(Boolean))}
-                            style={{width:"100%",boxSizing:"border-box",background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.sm,
-                              padding:"5px 8px",color:A.textPri,fontSize:11,fontFamily:SHARED.fontSans}}/>
-                        </div>
-                      </div>
-                    )}
-                    <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
-                      {n.beneficios.map((b,bi)=><Badge key={bi} color={n.cor} size="sm">{b}</Badge>)}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </Card>
-        </div>
+      {!temClientesAoVivo && (
+        <p className="aq-loyalty-demo-note" role="note">
+          Distribuição demonstrativa. A distribuição real depende dos dados carregados do backend.
+        </p>
       )}
 
-      {/* ABA SORTEIO — prêmio por avaliação (BarberMeta) */}
-      {aba==="sorteio" && (
-        <Card>
-          <SectionHead title="Sorteio de prêmios por avaliação" sub="Cliente avalia com 4-5 estrelas → sorteia um prêmio (peso = chance). Resgate no balcão."/>
-          <label style={{display:"flex",alignItems:"center",gap:10,marginBottom:S.md}}>
-            <div onClick={()=>setSorteio({ativo:!sorteio.ativo})} style={{cursor:"pointer",width:46,height:26,borderRadius:R.pill,position:"relative",background:sorteio.ativo?A.green:A.border,flexShrink:0}}>
-              <div style={{position:"absolute",top:3,left:sorteio.ativo?23:3,width:20,height:20,borderRadius:"50%",background:"#fff"}}/>
-            </div>
-            <b style={{fontSize:13,color:A.textPri}}>Sorteio {sorteio.ativo?"ativo":"desligado"}</b>
-          </label>
-          {(sorteio.premios||[]).map((p,i)=>{
-            const total=(sorteio.premios||[]).reduce((s,x)=>s+(Number(x.peso)||0),0)||1;
-            return (
-            <div key={i} style={{display:"flex",gap:8,alignItems:"center",marginBottom:8}}>
-              <input value={p.nome} onChange={e=>setSorteio({premios:sorteio.premios.map((x,j)=>j===i?{...x,nome:e.target.value}:x)})} placeholder="Prêmio"
-                style={{flex:1,background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.sm,padding:"6px 8px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontSans}}/>
-              <input type="number" value={p.peso} onChange={e=>setSorteio({premios:sorteio.premios.map((x,j)=>j===i?{...x,peso:Number(e.target.value)||0}:x)})} title="Peso (chance)"
-                style={{width:60,background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.sm,padding:"6px 8px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontMono}}/>
-              <span style={{width:42,fontSize:10.5,color:A.textMuted,textAlign:"right"}}>{Math.round((Number(p.peso)||0)/total*100)}%</span>
-              <button onClick={()=>setSorteio({premios:sorteio.premios.filter((_,j)=>j!==i)})} style={{padding:"6px 9px",borderRadius:R.sm,border:`1px solid ${A.border}`,background:A.bg2,color:A.textSec,fontSize:11,cursor:"pointer"}}>✕</button>
-            </div>
-          );})}
-          <button onClick={()=>setSorteio({premios:[...(sorteio.premios||[]),{nome:"Novo prêmio",peso:10}]})} style={{padding:"6px 12px",borderRadius:R.sm,border:`1px solid ${A.border}`,background:A.bg2,color:A.textSec,fontSize:11,cursor:"pointer",marginTop:4}}>+ Adicionar prêmio</button>
-          <div style={{marginTop:S.md,fontSize:10.5,color:A.textMuted}}>O cliente recebe a mensagem do prêmio no WhatsApp; o resgate é manual no balcão (você confere). Lembre de clicar em “Salvar no servidor”.</div>
-        </Card>
-      )}
+      <ShadcnCard className="aq-loyalty-program">
+        <ShadcnCardHeader>
+          <div className="aq-loyalty-switch-copy">
+            <ShadcnCardTitle>Programa de fidelidade</ShadcnCardTitle>
+            <ShadcnCardDescription>
+              A ativação controla o cálculo do nível no backend. O portal exibe o nível recebido da API; esta tela não confirma a exibição de benefícios.
+            </ShadcnCardDescription>
+          </div>
+          <ShadcnCardAction>
+            <button
+              className="aq-loyalty-switch"
+              type="button"
+              role="switch"
+              aria-checked={Boolean(fid.ativo)}
+              aria-label="Ativar programa de fidelidade"
+              onClick={togglePrograma}
+            ><span aria-hidden="true"/></button>
+          </ShadcnCardAction>
+        </ShadcnCardHeader>
 
-      {/* ABA RECOMPENSAS */}
-      {aba==="recompensas" && (
-        <Card>
-          <SectionHead title="Recompensas por Marco" sub="Configure, bloqueie ou edite cada recompensa · Visível na área do cliente"/>
-          <div style={{display:"flex",flexDirection:"column",gap:S.sm}}>
-            {recompensas.map((r,i)=>{
-              const isEdit = editRecomp===r.id;
-              return (
-                <div key={r.id} style={{background:A.bg3,border:`1px solid ${r.ativo?A.border:A.red+"30"}`,borderRadius:R.lg,padding:"13px 15px",opacity:r.ativo?1:0.6}}>
-                  <div style={{display:"flex",alignItems:"center",gap:12}}>
-                    <div style={{fontSize:22}}>{r.icon}</div>
-                    <div style={{flex:1}}>
-                      {isEdit ? (
-                        <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
-                          <input value={r.marco} onChange={e=>salvarRecompensa(r.id,"marco",e.target.value)}
-                            placeholder="Marco (ex: 5ª visita)"
-                            style={{width:100,background:A.bg2,border:`1px solid ${A.border}`,borderRadius:R.sm,padding:"4px 8px",color:A.textPri,fontSize:11,fontFamily:SHARED.fontSans}}/>
-                          <input value={r.descricao} onChange={e=>salvarRecompensa(r.id,"descricao",e.target.value)}
-                            placeholder="Descrição"
-                            style={{flex:1,minWidth:120,background:A.bg2,border:`1px solid ${A.border}`,borderRadius:R.sm,padding:"4px 8px",color:A.textPri,fontSize:11,fontFamily:SHARED.fontSans}}/>
-                          <input value={r.icon} onChange={e=>salvarRecompensa(r.id,"icon",e.target.value)}
-                            placeholder="Ícone"
-                            style={{width:50,background:A.bg2,border:`1px solid ${A.border}`,borderRadius:R.sm,padding:"4px 8px",color:A.textPri,fontSize:14,textAlign:"center"}}/>
-                        </div>
-                      ) : (
-                        <>
-                          <div style={{color:A.textPri,fontSize:12,fontWeight:600}}>{r.descricao}</div>
-                          <div style={{color:A.textMuted,fontSize:9,marginTop:2}}>{r.marco}</div>
-                        </>
-                      )}
-                    </div>
-                    <div style={{display:"flex",gap:6}}>
-                      <button onClick={()=>setEditRecomp(isEdit?null:r.id)} style={{
-                        padding:"4px 10px",borderRadius:R.sm,border:`1px solid ${isEdit?A.green:A.border}`,
-                        background:isEdit?`${A.green}15`:A.bg2,color:isEdit?A.green:A.textSec,
-                        fontSize:10,cursor:"pointer",fontFamily:SHARED.fontSans}}>
-                        {isEdit?"✓ Salvar":"✏️ Editar"}
-                      </button>
-                      <button onClick={()=>toggleRecompensa(r.id)} style={{
-                        padding:"4px 10px",borderRadius:R.sm,
-                        border:`1px solid ${r.ativo?A.red+"60":A.green+"60"}`,
-                        background:r.ativo?`${A.red}10`:`${A.green}10`,
-                        color:r.ativo?A.red:A.green,
-                        fontSize:10,cursor:"pointer",fontFamily:SHARED.fontSans}}>
-                        {r.ativo?"🔒 Bloquear":"🔓 Ativar"}
-                      </button>
-                    </div>
-                  </div>
-                  {!r.ativo && <div style={{color:A.red,fontSize:9,marginTop:6}}>⚠ Bloqueada — não aparece para o cliente</div>}
+        <ShadcnCardContent className="aq-loyalty-program-content">
+          <p className="aq-loyalty-program-state" data-active={Boolean(fid.ativo)}>
+            {fid.ativo ? "Programa ativo no cálculo de nível." : "Programa desativado; o backend não retorna nível de fidelidade."}
+          </p>
+          {fid.ativo && (
+            <div className="aq-loyalty-policy">
+              <div className="aq-loyalty-policy-row">
+                <div className="aq-loyalty-switch-copy">
+                  <strong>Rebaixar por tempo sem visita</strong>
+                  <span>Quando ativa, a regra usa o limite em dias configurado na aba Níveis.</span>
                 </div>
-              );
-            })}
-          </div>
-        </Card>
-      )}
-
-      {/* ABA TOP CLIENTES */}
-      {aba==="top" && (
-        <Card>
-          <SectionHead title="Top Clientes" sub="Por faturamento e lealdade"/>
-          {topClientes.map((c,i)=>(
-            <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"10px 0",borderBottom:i<topClientes.length-1?`1px solid ${A.border}`:"none"}}>
-              <div style={{color:A.textMuted,fontSize:11,fontWeight:800,width:18,textAlign:"center",fontFamily:SHARED.fontMono}}>#{i+1}</div>
-              <Avatar nome={c.nome} size={32} color={NIVEL_COLOR[c.nivel]??A.textSec}/>
-              <div style={{flex:1,minWidth:0}}>
-                <div style={{color:A.textPri,fontSize:12,fontWeight:600}}>{c.nome}</div>
-                <div style={{color:A.textSec,fontSize:9}}>{c.visitas} visitas · {c.diasSemVisitar}d atrás</div>
+                <button
+                  className="aq-loyalty-switch"
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(fid.rebaixamentoAtivo)}
+                  aria-label="Ativar rebaixamento por tempo sem visita"
+                  onClick={toggleRebaixamento}
+                ><span aria-hidden="true"/></button>
               </div>
-              <div style={{textAlign:"right"}}>
-                <div style={{color:A.green,fontSize:11,fontFamily:SHARED.fontMono}}>R$ {c.gasto}</div>
-                <Badge color={NIVEL_COLOR[c.nivel]??A.textSec}>{c.nivel}</Badge>
-              </div>
+              {fid.rebaixamentoAtivo && (
+                <fieldset className="aq-loyalty-legacy-rule">
+                  <legend>Parâmetros legados por faltas</legend>
+                  <p>Estes campos são preservados no cadastro. O cálculo atual do backend usa dias sem visita, configurados em Níveis.</p>
+                  <div className="aq-loyalty-legacy-grid">
+                    <label htmlFor={idPrefix + "-faltas"}>
+                      <span>Quantidade de faltas</span>
+                      <span className="aq-loyalty-input-unit">
+                        <input id={idPrefix + "-faltas"} className="aq-loyalty-input" type="number" min="1" value={fid.rebaixamento.faltas} onChange={event => salvarRebaixRegra("faltas", event.target.value)}/>
+                        <span>faltas</span>
+                      </span>
+                    </label>
+                    <label htmlFor={idPrefix + "-faltas-dias"}>
+                      <span>Janela legada</span>
+                      <span className="aq-loyalty-input-unit">
+                        <input id={idPrefix + "-faltas-dias"} className="aq-loyalty-input" type="number" min="1" value={fid.rebaixamento.dias} onChange={event => salvarRebaixRegra("dias", event.target.value)}/>
+                        <span>dias</span>
+                      </span>
+                    </label>
+                  </div>
+                </fieldset>
+              )}
             </div>
-          ))}
-        </Card>
-      )}
+          )}
+        </ShadcnCardContent>
+      </ShadcnCard>
+
+      <section className="aq-loyalty-editor" aria-label="Configuração do programa">
+        <div className="aq-loyalty-toolbar">
+          <div className="aq-loyalty-tabs" role="tablist" aria-label="Seções de fidelização">
+            {tabs.map(tab => (
+              <button
+                key={tab.id}
+                ref={element => { tabRefs.current[tab.id] = element; }}
+                id={idPrefix + "-tab-" + tab.id}
+                className="aq-loyalty-tab"
+                type="button"
+                role="tab"
+                aria-selected={aba === tab.id}
+                aria-controls={idPrefix + "-panel-" + tab.id}
+                tabIndex={aba === tab.id ? 0 : -1}
+                onClick={() => setAba(tab.id)}
+                onKeyDown={event => focusTab(event, tab.id)}
+              >{tab.label}</button>
+            ))}
+          </div>
+          <div className="aq-loyalty-savebar">
+            <p className="aq-loyalty-sync" data-state={saveState} role={saveState === "error" ? "alert" : "status"} aria-live={saveState === "error" ? "assertive" : "polite"}>
+              {saveMessage}
+            </p>
+            <button
+              className="aq-btn aq-primary aq-loyalty-save"
+              type="button"
+              disabled={!ENV.hasBackend || saving}
+              onClick={() => void salvarFidBackend(Boolean(saveFeedback?.forcePrompt))}
+            >
+              {saving ? "Enviando…" : saveFeedback?.kind === "error" ? (saveFeedback.forcePrompt ? "Informar outra chave" : "Tentar novamente") : "Enviar ao servidor"}
+            </button>
+          </div>
+        </div>
+
+        <section className="aq-loyalty-panel" id={idPrefix + "-panel-niveis"} role="tabpanel" aria-labelledby={idPrefix + "-tab-niveis"} tabIndex={0} hidden={aba !== "niveis"}>
+            <ShadcnCard className="aq-loyalty-content-card">
+              <ShadcnCardHeader>
+                <ShadcnCardTitle>Níveis e frequência</ShadcnCardTitle>
+                <ShadcnCardDescription>Configure a janela móvel e a rotina de visitas de cada nível.</ShadcnCardDescription>
+              </ShadcnCardHeader>
+              <ShadcnCardContent className="aq-loyalty-section-content">
+                <fieldset className="aq-loyalty-rules">
+                  <legend>Regras usadas no cálculo</legend>
+                  <div className="aq-loyalty-rules-grid">
+                    <label htmlFor={idPrefix + "-janela"}>
+                      <span>Janela móvel de medição</span>
+                      <span className="aq-loyalty-input-unit">
+                        <input id={idPrefix + "-janela"} className="aq-loyalty-input" type="number" min="1" value={fid.janelaDias || 90} onChange={event => setFid({ janelaDias:Number(event.target.value) || 90 })}/>
+                        <span>dias</span>
+                      </span>
+                    </label>
+                    <label htmlFor={idPrefix + "-queda"}>
+                      <span>Rebaixar após ausência</span>
+                      <span className="aq-loyalty-input-unit">
+                        <input id={idPrefix + "-queda"} className="aq-loyalty-input" type="number" min="1" value={fid.quedaSumicoDias || 30} onChange={event => setFid({ quedaSumicoDias:Number(event.target.value) || 30 })}/>
+                        <span>dias sem visita</span>
+                      </span>
+                    </label>
+                    <p>O backend conta atendimentos realizados na janela. A ausência acima do limite pode reduzir um nível quando o rebaixamento estiver ativo.</p>
+                  </div>
+                </fieldset>
+
+                <div className="aq-loyalty-level-list">
+                  {niveisConfig.length === 0 ? (
+                    <p className="aq-loyalty-empty">Nenhum nível cadastrado. Restaure a configuração ou adicione níveis antes de salvar.</p>
+                  ) : niveisConfig.map((nivel, index) => {
+                    const count = clientes.filter(cliente => nivelDoCliente(cliente) === nivel.label).length;
+                    const isEditing = editNivel === index;
+                    const levelId = idPrefix + "-level-" + index;
+                    const benefits = Array.isArray(nivel.beneficios) ? nivel.beneficios : [];
+                    return (
+                      <article className="aq-loyalty-level" key={nivel.id ?? nivel.label ?? index} style={{"--aq-loyalty-level-color":nivel.cor || "var(--aq-accent)"}}>
+                        <div className="aq-loyalty-level-heading">
+                          <div className="aq-loyalty-level-name">
+                            <span aria-hidden="true" className="aq-loyalty-level-mark"/>
+                            <div>
+                              <h3>{nivel.label || "Nível sem nome"}</h3>
+                              <p>Rotina: uma visita a cada {nivel.intervaloDias || 30} dias</p>
+                            </div>
+                          </div>
+                          <div className="aq-loyalty-level-actions">
+                            <span className="aq-loyalty-level-count"><strong>{count}</strong><span>{count === 1 ? "cliente" : "clientes"}</span></span>
+                            <button className="aq-btn aq-loyalty-row-button" type="button" aria-expanded={isEditing} aria-controls={isEditing ? levelId + "-edit" : undefined} onClick={() => setEditNivel(isEditing ? null : index)}>
+                              {isEditing ? "Concluir edição" : "Editar nível"}
+                            </button>
+                          </div>
+                        </div>
+                        {isEditing && (
+                          <div className="aq-loyalty-edit-form" id={levelId + "-edit"}>
+                            <label htmlFor={levelId + "-name"}>
+                              <span>Nome do nível</span>
+                              <input id={levelId + "-name"} className="aq-loyalty-input" type="text" value={nivel.label || ""} onChange={event => salvarNivel(index, "label", event.target.value)}/>
+                            </label>
+                            <label htmlFor={levelId + "-interval"}>
+                              <span>Rotina de visitas</span>
+                              <span className="aq-loyalty-input-unit">
+                                <input id={levelId + "-interval"} className="aq-loyalty-input" type="number" min="1" value={nivel.intervaloDias || 30} onChange={event => salvarNivel(index, "intervaloDias", event.target.value)}/>
+                                <span>dias</span>
+                              </span>
+                            </label>
+                            <label className="aq-loyalty-wide-field" htmlFor={levelId + "-benefits"}>
+                              <span>Benefícios cadastrados <small>um por linha</small></span>
+                              <textarea id={levelId + "-benefits"} className="aq-loyalty-textarea" rows="3" value={benefits.join("\n")} onChange={event => salvarBeneficios(index, event.target.value)} placeholder="Ex.: Fila VIP"/>
+                            </label>
+                          </div>
+                        )}
+                        <ul className="aq-loyalty-benefits" aria-label={"Benefícios cadastrados para " + (nivel.label || "este nível")}>
+                          {benefits.length ? benefits.map((beneficio, benefitIndex) => <li key={benefitIndex}>{beneficio}</li>) : <li className="aq-loyalty-no-benefits">Nenhum benefício cadastrado.</li>}
+                        </ul>
+                      </article>
+                    );
+                  })}
+                </div>
+              </ShadcnCardContent>
+            </ShadcnCard>
+        </section>
+
+        <section className="aq-loyalty-panel" id={idPrefix + "-panel-recompensas"} role="tabpanel" aria-labelledby={idPrefix + "-tab-recompensas"} tabIndex={0} hidden={aba !== "recompensas"}>
+            <ShadcnCard className="aq-loyalty-content-card">
+              <ShadcnCardHeader>
+                <ShadcnCardTitle>Recompensas por marco</ShadcnCardTitle>
+                <ShadcnCardDescription>Edite o marco, a descrição e o símbolo associado a cada recompensa.</ShadcnCardDescription>
+              </ShadcnCardHeader>
+              <ShadcnCardContent className="aq-loyalty-section-content">
+                {recompensas.length === 0 ? (
+                  <p className="aq-loyalty-empty">Nenhuma recompensa cadastrada. Adicione uma recompensa para configurar este programa.</p>
+                ) : (
+                  <div className="aq-loyalty-reward-list">
+                    {recompensas.map((recompensa, index) => {
+                      const isEditing = editRecomp === recompensa.id;
+                      const rewardId = idPrefix + "-reward-" + index;
+                      return (
+                        <article className="aq-loyalty-reward" data-active={Boolean(recompensa.ativo)} key={recompensa.id ?? index}>
+                          <div className="aq-loyalty-reward-main">
+                            <span className="aq-loyalty-reward-symbol" aria-hidden="true">{recompensa.icon || "—"}</span>
+                            <div className="aq-loyalty-reward-copy">
+                              <h3>{recompensa.descricao || "Recompensa sem descrição"}</h3>
+                              <p>{recompensa.marco || "Marco não informado"}</p>
+                              <span className="aq-loyalty-reward-status">{recompensa.ativo ? "Ativa" : "Bloqueada"}</span>
+                            </div>
+                            <div className="aq-loyalty-reward-actions">
+                              <button className="aq-btn aq-loyalty-row-button" type="button" aria-expanded={isEditing} aria-controls={isEditing ? rewardId + "-edit" : undefined} onClick={() => setEditRecomp(isEditing ? null : recompensa.id)}>
+                                {isEditing ? "Concluir edição" : "Editar"}
+                              </button>
+                              <button className="aq-btn aq-loyalty-row-button" type="button" aria-pressed={Boolean(recompensa.ativo)} onClick={() => toggleRecompensa(recompensa.id)}>
+                                {recompensa.ativo ? "Bloquear" : "Ativar"}
+                              </button>
+                            </div>
+                          </div>
+                          {isEditing && (
+                            <div className="aq-loyalty-edit-form" id={rewardId + "-edit"}>
+                              <label htmlFor={rewardId + "-milestone"}>
+                                <span>Marco</span>
+                                <input id={rewardId + "-milestone"} className="aq-loyalty-input" type="text" value={recompensa.marco || ""} onChange={event => salvarRecompensa(recompensa.id, "marco", event.target.value)} placeholder="Ex.: 5ª visita"/>
+                              </label>
+                              <label htmlFor={rewardId + "-description"}>
+                                <span>Descrição da recompensa</span>
+                                <input id={rewardId + "-description"} className="aq-loyalty-input" type="text" value={recompensa.descricao || ""} onChange={event => salvarRecompensa(recompensa.id, "descricao", event.target.value)} placeholder="Ex.: Sobrancelha grátis"/>
+                              </label>
+                              <label htmlFor={rewardId + "-symbol"}>
+                                <span>Símbolo</span>
+                                <input id={rewardId + "-symbol"} className="aq-loyalty-input" type="text" value={recompensa.icon || ""} onChange={event => salvarRecompensa(recompensa.id, "icon", event.target.value)} maxLength="8"/>
+                              </label>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+                <p className="aq-loyalty-form-note">Os marcos e descrições são cadastrados aqui. A exibição e o resgate dependem do fluxo conectado no portal e no backend.</p>
+              </ShadcnCardContent>
+            </ShadcnCard>
+        </section>
+
+        <section className="aq-loyalty-panel" id={idPrefix + "-panel-sorteio"} role="tabpanel" aria-labelledby={idPrefix + "-tab-sorteio"} tabIndex={0} hidden={aba !== "sorteio"}>
+            <ShadcnCard className="aq-loyalty-content-card">
+              <ShadcnCardHeader>
+                <div className="aq-loyalty-switch-copy">
+                  <ShadcnCardTitle>Sorteio por avaliação</ShadcnCardTitle>
+                  <ShadcnCardDescription>Quando ativo, a avaliação de 4 ou 5 estrelas pode sortear um prêmio pelo peso configurado.</ShadcnCardDescription>
+                </div>
+                <ShadcnCardAction>
+                  <button
+                    className="aq-loyalty-switch"
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(sorteio.ativo)}
+                    aria-label="Ativar sorteio por avaliação"
+                    onClick={() => setSorteio({ ativo:!sorteio.ativo })}
+                  ><span aria-hidden="true"/></button>
+                </ShadcnCardAction>
+              </ShadcnCardHeader>
+              <ShadcnCardContent className="aq-loyalty-section-content">
+                {!sorteio.ativo && <p className="aq-loyalty-inactive-note">O sorteio está desligado. Os prêmios permanecem no rascunho.</p>}
+                <p className="aq-loyalty-form-note">O backend considera os prêmios com nome e trata peso vazio ou zero como 1. A chance é proporcional ao peso efetivo.</p>
+                {(sorteio.premios || []).length === 0 ? (
+                  <div className="aq-loyalty-empty">
+                    <p>Nenhum prêmio cadastrado.</p>
+                    <button className="aq-btn aq-loyalty-row-button" type="button" onClick={addPrize}>Adicionar prêmio</button>
+                  </div>
+                ) : (
+                  <div className="aq-loyalty-prize-list">
+                    {(sorteio.premios || []).map((premio, index) => {
+                      const effectiveWeight = Number(premio.peso) || 1;
+                      const chance = String(premio.nome || "").trim() && totalPrizeWeight > 0
+                        ? Math.round((effectiveWeight / totalPrizeWeight) * 100)
+                        : null;
+                      return (
+                        <div className="aq-loyalty-prize-row" key={index}>
+                          <label htmlFor={idPrefix + "-prize-name-" + index}>
+                            <span>Prêmio</span>
+                            <input id={idPrefix + "-prize-name-" + index} className="aq-loyalty-input" type="text" value={premio.nome || ""} onChange={event => updatePrize(index, { nome:event.target.value })} placeholder="Nome do prêmio"/>
+                          </label>
+                          <label htmlFor={idPrefix + "-prize-weight-" + index}>
+                            <span>Peso relativo</span>
+                            <span className="aq-loyalty-input-unit">
+                              <input id={idPrefix + "-prize-weight-" + index} className="aq-loyalty-input" type="number" min="0" value={premio.peso ?? 0} onChange={event => updatePrize(index, { peso:Number(event.target.value) || 0 })}/>
+                              <span>peso</span>
+                            </span>
+                          </label>
+                          <div className="aq-loyalty-prize-chance"><span>Chance estimada</span><strong>{chance == null ? "—" : chance + "%"}</strong></div>
+                          <button className="aq-btn aq-loyalty-row-button aq-loyalty-remove" type="button" aria-label={"Remover " + (premio.nome || "prêmio")} onClick={() => removePrize(index)}>Remover</button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                <button className="aq-btn aq-loyalty-add" type="button" onClick={addPrize}>Adicionar prêmio</button>
+                <p className="aq-loyalty-form-note">O sorteio ocorre no fluxo de avaliação conectado ao WhatsApp. O resgate é feito manualmente no atendimento.</p>
+              </ShadcnCardContent>
+            </ShadcnCard>
+        </section>
+
+        <section className="aq-loyalty-panel" id={idPrefix + "-panel-top"} role="tabpanel" aria-labelledby={idPrefix + "-tab-top"} tabIndex={0} hidden={aba !== "top"}>
+            <ShadcnCard className="aq-loyalty-content-card">
+              <ShadcnCardHeader>
+                <ShadcnCardTitle>Top clientes</ShadcnCardTitle>
+                <ShadcnCardDescription>Ranking por gasto acumulado, com visitas e nível para contexto.</ShadcnCardDescription>
+              </ShadcnCardHeader>
+              <ShadcnCardContent className="aq-loyalty-section-content">
+                {dadosDemo && <p className="aq-loyalty-demo-note" role="note">Dados demonstrativos. Este ranking não representa clientes reais.</p>}
+                {rankingSemGasto ? (
+                  <p className="aq-loyalty-empty">O dashboard conectado não fornece gasto acumulado por cliente. Não há dados suficientes para montar um ranking real.</p>
+                ) : ranking.length === 0 ? (
+                  <p className="aq-loyalty-empty">Ainda não há clientes com gasto registrado para montar o ranking.</p>
+                ) : (
+                  <ol className="aq-loyalty-ranking">
+                    {ranking.map((cliente, index) => (
+                      <li className="aq-loyalty-ranking-row" key={cliente.id ?? cliente.nome ?? index}>
+                        <span className="aq-loyalty-rank">{String(index + 1).padStart(2, "0")}</span>
+                        <div className="aq-loyalty-ranking-name">
+                          <strong>{cliente.nome || "Cliente sem nome"}</strong>
+                          <span>{Number(cliente.visitas) || 0} {Number(cliente.visitas) === 1 ? "visita" : "visitas"} · {cliente.diasSemVisitar == null ? "última visita indisponível" : "última visita há " + cliente.diasSemVisitar + " dias"}</span>
+                        </div>
+                        <div className="aq-loyalty-ranking-value">
+                          <strong>{money(cliente.gasto)}</strong>
+                          <span>{cliente.nivel || "Nível não informado"}</span>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </ShadcnCardContent>
+            </ShadcnCard>
+        </section>
+      </section>
     </div>
   );
 };
