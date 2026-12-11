@@ -1,4 +1,13 @@
-import { useState, useEffect, useCallback, useRef, createContext, useContext } from "react";
+import { useState, useEffect, useCallback, useRef, useId, createContext, useContext } from "react";
+import "./admin.css";
+import {
+  Card as ShadcnCard,
+  CardAction as ShadcnCardAction,
+  CardContent as ShadcnCardContent,
+  CardDescription as ShadcnCardDescription,
+  CardHeader as ShadcnCardHeader,
+  CardTitle as ShadcnCardTitle,
+} from "./components/ui/card.jsx";
 
 // ═══════════════════════════════════════════════════════════════════════════
 // AQUINO Barbearia & Estética — Painel de Gestão
@@ -736,7 +745,7 @@ const ToastProvider = ({ children }) => {
   return (
     <ToastCtx.Provider value={addToast}>
       {children}
-      <div style={{
+      <div className="aq-toasts" role="status" style={{
         position:"fixed", bottom:S.xxl, right:S.xxl,
         zIndex:9999, display:"flex", flexDirection:"column", gap:S.sm,
         pointerEvents:"none",
@@ -760,175 +769,115 @@ const ToastProvider = ({ children }) => {
 };
 
 // ─── GLOBAL SEARCH ────────────────────────────────────────────────────────
-const SEARCH_INDEX = [
-  ...DB_RAW.clientes.map(c=>({ type:"cliente", label:c.nome, sub:`${c.visitas} visitas · Score ${BE.calcScore(c)}`, nav:"clients", color:A.cyan, icon:"clients" })),
-  ...DB_RAW.agenda.filter(a=>a.nome!=="—").map(a=>({ type:"agenda", label:a.nome, sub:`${a.hora} · ${a.servico} · ${a.status}`, nav:"agenda", color:A.blue, icon:"calendar" })),
-  { type:"page", label:"Dashboard",  sub:"Briefing operacional · KPIs", nav:"dash",     color:A.textSec, icon:"sun" },
-  { type:"page", label:"Agenda",     sub:"Horários do dia",            nav:"agenda",    color:A.textSec, icon:"calendar" },
-  { type:"page", label:"Clientes",   sub:"12 ativos",                  nav:"clients",   color:A.textSec, icon:"clients" },
-  { type:"page", label:"CRM",        sub:"Segmentação + automações",   nav:"crm",       color:A.textSec, icon:"crm" },
-  { type:"page", label:"Financeiro", sub:"Faturamento e metas",        nav:"finance",   color:A.textSec, icon:"finance" },
-  { type:"page", label:"Fidelização",sub:"Níveis e benefícios",        nav:"loyalty",   color:A.textSec, icon:"loyalty" },
-  { type:"page", label:"Waitlist",   sub:"5 aguardando",               nav:"waitlist",  color:A.textSec, icon:"waitlist" },
-  { type:"page", label:"Relatórios", sub:"Exportar CSV e PDF",         nav:"reports",   color:A.textSec, icon:"reports" },
-  { type:"page", label:"Sistema",    sub:"Saúde e motor",              nav:"system",    color:A.textSec, icon:"settings" },
-  { type:"page", label:"Central",    sub:"Roadmap e versão DEMO",      nav:"central",   color:A.textSec, icon:"reports" },
-];
+const AdminDialog = ({ title, onClose, children, variant = "", busy = false }) => {
+  const ref = useRef(null);
+  const titleId = useId();
 
-const SearchModal = ({ open, onClose, onNavigate }) => {
-  const [q, setQ] = useState("");
-  const inputRef = useRef(null);
-  const [sel, setSel] = useState(0);
-
-  useEffect(()=>{
-    if(open){ setQ(""); setSel(0); setTimeout(()=>inputRef.current?.focus(),60); }
-  },[open]);
-
-  useEffect(()=>{
-    const handler=(e)=>{
-      if(!open) return;
-      if(e.key==="Escape") onClose();
-      if(e.key==="ArrowDown") setSel(s=>Math.min(s+1,results.length-1));
-      if(e.key==="ArrowUp")   setSel(s=>Math.max(s-1,0));
-      if(e.key==="Enter" && results[sel]) { onNavigate(results[sel].nav); onClose(); }
+  useEffect(() => {
+    const dialog = ref.current;
+    const opener = document.activeElement;
+    dialog.showModal();
+    dialog.querySelector("[data-initial-focus]")?.focus();
+    return () => {
+      dialog.close();
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
-    window.addEventListener("keydown",handler);
-    return ()=>window.removeEventListener("keydown",handler);
-  },[open,sel,q]);
+  }, []);
 
-  const results = !q.trim() ? SEARCH_INDEX.slice(0,8) :
-    SEARCH_INDEX.filter(i=>i.label.toLowerCase().includes(q.toLowerCase())||i.sub.toLowerCase().includes(q.toLowerCase())).slice(0,10);
-
-  if(!open) return null;
   return (
-    <div style={{
-      position:"fixed",inset:0,zIndex:2000,display:"flex",alignItems:"flex-start",justifyContent:"center",
-      paddingTop:100, background:"#00000088", backdropFilter:"blur(4px)",
-      animation:"overlayIn 120ms both",
-    }} onClick={onClose}>
-      <div style={{
-        width:520, background:A.bg2, border:`1px solid ${A.borderHi}`,
-        borderRadius:R.xxl, boxShadow:"0 24px 60px #000000AA",
-        animation:`scaleIn 180ms ${M.curve} both`,
-      }} onClick={e=>e.stopPropagation()}>
-        {/* Barra de busca */}
-        <div style={{display:"flex",alignItems:"center",gap:S.md,padding:`${S.lg}px ${S.xl}px`,borderBottom:`1px solid ${A.border}`}}>
-          <Ico n="search" size={14} color={A.textMuted}/>
-          <input ref={inputRef} value={q} onChange={e=>{setQ(e.target.value);setSel(0);}}
-            placeholder="Buscar cliente, horário, página…"
-            style={{flex:1,background:"none",border:"none",outline:"none",color:A.textPri,fontSize:14,fontFamily:SHARED.fontAdmin}}/>
-          <span style={{color:A.textMuted,fontSize:9,background:A.bg3,borderRadius:3,padding:"2px 6px",fontFamily:SHARED.fontMono,flexShrink:0}}>ESC</span>
-        </div>
-        {/* Resultados */}
-        <div style={{maxHeight:360,overflowY:"auto",padding:`${S.xs}px 0`}}>
-          {results.length===0&&(
-            <div style={{color:A.textMuted,fontSize:11,textAlign:"center",padding:24}}>Nenhum resultado para "{q}"</div>
-          )}
-          {results.map((r,i)=>(
-            <div key={i} onClick={()=>{ onNavigate(r.nav); onClose(); }}
-              style={{
-                display:"flex",alignItems:"center",gap:12,
-                padding:"9px 20px",cursor:"pointer",
-                background:sel===i?A.bg3:"transparent",
-                transition:`background ${M.micro}`,
-              }}
-              onMouseEnter={()=>setSel(i)}
-            >
-              <div style={{width:28,height:28,borderRadius:R.md,background:`${r.color}14`,border:`1px solid ${r.color}20`,
-                display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                <Ico n={r.icon} size={13} color={r.color}/>
-              </div>
-              <div style={{flex:1,minWidth:0}}>
-                <div style={{color:A.textPri,fontSize:12,fontWeight:600}}>{r.label}</div>
-                <div style={{color:A.textMuted,fontSize:9.5}}>{r.sub}</div>
-              </div>
-              <span style={{color:A.textMuted,fontSize:8,background:A.bg4,borderRadius:R.sm,padding:"1px 6px",textTransform:"uppercase",letterSpacing:"0.06em"}}>
-                {r.type==="cliente"?"Cliente":r.type==="agenda"?"Agenda":"Página"}
-              </span>
-            </div>
+    <dialog ref={ref} className={`aq-dialog ${variant}`} aria-labelledby={titleId}
+      onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
+      onClick={event => { if (!busy && event.target === event.currentTarget) onClose(); }}>
+      <div className="aq-dialog-frame">
+        <header className="aq-dialog-header">
+          <h2 id={titleId}>{title}</h2>
+          <button className="aq-icon-btn" aria-label="Fechar" type="button" disabled={busy} onClick={onClose}><Ico n="close" size={20}/></button>
+        </header>
+        {children}
+      </div>
+    </dialog>
+  );
+};
+
+const SearchModal = ({ agenda, onClose, onNavigate }) => {
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState(0);
+  const normalized = query.trim().toLocaleLowerCase("pt-BR").normalize("NFD").replace(/\p{Diacritic}/gu, "");
+  const records = [
+    ...agenda.filter(slot => slot.nome && slot.nome !== "—").map(slot => ({
+      id: slot.id, label: slot.nome, detail: `${slot.hora} · ${slot.servico}`, nav: "agenda", icon: "calendar",
+    })),
+    ...DB.clientes.map(client => ({ label: client.nome, detail: "Cadastro de cliente", nav: "clients", icon: "clients" })),
+  ];
+  const pages = ADMIN_NAV.flatMap(group => group.items).map(page => ({ ...page, nav: page.id, id: null, detail: "Página do painel" }));
+  const results = normalized
+    ? [...records, ...pages].filter(item => `${item.label} ${item.detail}`.toLocaleLowerCase("pt-BR").normalize("NFD").replace(/\p{Diacritic}/gu, "").includes(normalized)).slice(0, 12)
+    : pages.filter(page => ["dash", "agenda", "clients", "waitlist"].includes(page.nav));
+
+  const openResult = item => onNavigate(item.nav, item.nav === "agenda" ? item.id : null);
+  return (
+    <AdminDialog title="Buscar no painel" variant="aq-search-dialog" onClose={onClose}>
+      <div className="aq-dialog-body">
+        <input className="aq-input" data-initial-focus aria-label="Buscar cliente, horário ou página" placeholder="Nome, horário ou página…" value={query}
+          onChange={event => { setQuery(event.target.value); setSelected(0); }}
+          onKeyDown={event => {
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              const next = Math.max(0, Math.min(results.length - 1, selected + (event.key === "ArrowDown" ? 1 : -1)));
+              setSelected(next);
+              event.currentTarget.parentElement.querySelectorAll(".aq-result")[next]?.scrollIntoView({ block: "nearest" });
+            }
+            if (event.key === "Enter" && results[selected]) {
+              event.preventDefault();
+              openResult(results[selected]);
+            }
+          }}/>
+        <div className="aq-result-list">
+          {results.map((item, index) => (
+            <button type="button" className="aq-result" data-selected={selected === index} key={`${item.nav}-${index}`} onClick={() => openResult(item)}>
+              <Ico n={item.icon} size={19}/><span><strong>{item.label}</strong><small>{item.detail}</small></span>
+            </button>
           ))}
-        </div>
-        {/* Footer */}
-        <div style={{padding:"8px 20px",borderTop:`1px solid ${A.border}`,display:"flex",gap:16}}>
-          {[["↑↓","Navegar"],["↵","Abrir"],["ESC","Fechar"]].map(([k,v])=>(
-            <span key={k} style={{display:"flex",alignItems:"center",gap:5,color:A.textMuted,fontSize:8.5}}>
-              <span style={{background:A.bg3,border:`1px solid ${A.border}`,borderRadius:3,padding:"1px 5px",fontFamily:SHARED.fontMono,color:A.textSec,fontSize:9}}>{k}</span>
-              {v}
-            </span>
-          ))}
+          {!results.length && <p className="aq-empty" role="status">Nenhum resultado para “{query}”.</p>}
         </div>
       </div>
-    </div>
+    </AdminDialog>
   );
 };
 
 // ─── NOTIFICATIONS PANEL ──────────────────────────────────────────────────
 const NOTIFS_DATA = [
-  { id:1, icon:"warning", color:A.red,    title:"Marcos Duarte — risco de falta",   sub:"15:30 · Score 4 · 2 cancelamentos",  time:"agora",    unread:true },
-  { id:2, icon:"spark",   color:A.purple, title:"Horário 18:30 vago · Fila pronta", sub:"Diego Rocha e André Braga aguardam",   time:"14 min",   unread:true },
-  { id:3, icon:"star",    color:A.cyan,   title:"Lucas Ferreira — VIP reativação",  sub:"38 dias sem visitar · R$ 1.680 gasto", time:"1h",       unread:true },
-  { id:4, icon:"check",   color:A.green,  title:"Carlos Mendes — atendimento ok",   sub:"Corte + Barba · R$ 65 · 08:00",        time:"3h",       unread:false },
-  { id:5, icon:"zap",     color:A.amber,  title:"Meta do dia: 81% atingida",        sub:"R$ 487 de R$ 600",                     time:"5h",       unread:false },
+  { id:1, icon:"warning", tone:"red",    title:"Marcos Duarte — risco de falta",   sub:"15:30 · Score 4 · 2 cancelamentos",  time:"agora",    unread:true },
+  { id:2, icon:"spark",   tone:"purple", title:"Horário 18:30 vago · Fila pronta", sub:"Diego Rocha e André Braga aguardam",   time:"14 min",   unread:true },
+  { id:3, icon:"star",    tone:"cyan",   title:"Lucas Ferreira — VIP reativação",  sub:"38 dias sem visitar · R$ 1.680 gasto", time:"1h",       unread:true },
+  { id:4, icon:"check",   tone:"green",  title:"Carlos Mendes — atendimento ok",   sub:"Corte + Barba · R$ 65 · 08:00",        time:"3h",       unread:false },
+  { id:5, icon:"zap",     tone:"amber",  title:"Meta do dia: 81% atingida",        sub:"R$ 487 de R$ 600",                     time:"5h",       unread:false },
 ];
 
-const NotificationsPanel = ({ open, onClose }) => {
-  const [notifs, setNotifs] = useState(NOTIFS_DATA);
-  const unreadCount = notifs.filter(n=>n.unread).length;
-  if(!open) return null;
+const NotificationsPanel = ({ notifications, setNotifications, onClose }) => {
+  const unread = notifications.filter(item => item.unread).length;
+  const markRead = id => setNotifications(items => items.map(item =>
+    id == null || item.id === id ? { ...item, unread: false } : item));
   return (
-    <div style={{position:"fixed",inset:0,zIndex:1500}} onClick={onClose}>
-      <div style={{
-        position:"absolute", top:54, right:16,
-        width:340, background:A.bg2, border:`1px solid ${A.borderHi}`,
-        borderRadius:R.xl, boxShadow:"0 16px 40px #000000AA",
-        animation:`fadeDown ${M.base} both`,
-      }} onClick={e=>e.stopPropagation()}>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:`${S.md}px ${S.lg}px`,borderBottom:`1px solid ${A.border}`}}>
-          <div>
-            <span style={{color:A.textPri,fontSize:12,fontWeight:700}}>Notificações</span>
-            {unreadCount>0&&<span style={{marginLeft:7,background:`${A.red}20`,color:A.red,fontSize:9,fontWeight:700,borderRadius:R.pill,padding:"1px 7px"}}>{unreadCount} novas</span>}
-          </div>
-          {unreadCount>0&&(
-            <span onClick={()=>setNotifs(n=>n.map(x=>({...x,unread:false})))}
-              style={{color:A.textMuted,fontSize:9,cursor:"pointer",padding:"2px 6px",borderRadius:R.sm,
-              background:A.bg3,border:`1px solid ${A.border}`}}>
-              Marcar todas como lidas
-            </span>
-          )}
+    <AdminDialog title="Notificações" variant="aq-notification-dialog" onClose={onClose}>
+      <div className="aq-dialog-body">
+        <div className="aq-notification-tools">
+          <span role="status">{unread ? `${unread} por ler` : "Nenhuma nova"}</span>
+          {unread > 0 && <button className="aq-btn aq-quiet" type="button" onClick={() => markRead(null)}>Marcar todas como lidas</button>}
         </div>
-        <div style={{maxHeight:400,overflowY:"auto"}}>
-          {notifs.map((n,i)=>(
-            <div key={n.id} style={{
-              display:"flex",gap:12,padding:"12px 16px",cursor:"pointer",
-              background:n.unread?`${n.color}05`:"transparent",
-              borderBottom:i<notifs.length-1?`1px solid ${A.border}`:"none",
-              transition:`background ${M.micro}`,
-            }}
-              onMouseEnter={e=>e.currentTarget.style.background=A.bg3}
-              onMouseLeave={e=>e.currentTarget.style.background=n.unread?`${n.color}05`:"transparent"}
-              onClick={()=>setNotifs(ns=>ns.map(x=>x.id===n.id?{...x,unread:false}:x))}
-            >
-              <div style={{width:30,height:30,borderRadius:R.md,background:`${n.color}14`,border:`1px solid ${n.color}22`,
-                display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,position:"relative"}}>
-                <Ico n={n.icon} size={13} color={n.color}/>
-                {n.unread&&<div style={{position:"absolute",top:-2,right:-2,width:7,height:7,borderRadius:"50%",background:A.red,border:`1.5px solid ${A.bg2}`}}/>}
-              </div>
-              <div style={{flex:1,minWidth:0}}>
-                <div style={{color:A.textPri,fontSize:11,fontWeight:600,marginBottom:2}}>{n.title}</div>
-                <div style={{color:A.textMuted,fontSize:9.5}}>{n.sub}</div>
-              </div>
-              <span style={{color:A.textMuted,fontSize:8.5,flexShrink:0,paddingTop:1}}>{n.time}</span>
-            </div>
-          ))}
-        </div>
-        <div style={{padding:"8px 16px",borderTop:`1px solid ${A.border}`,textAlign:"center"}}>
-          <span style={{color:A.textMuted,fontSize:9.5,cursor:"pointer"}}>Ver histórico completo</span>
-        </div>
+        {notifications.map(item => (
+          <button className="aq-result aq-notification" type="button" key={item.id} data-unread={item.unread} aria-disabled={!item.unread}
+            onClick={() => item.unread && markRead(item.id)}>
+            <Ico n={item.icon} size={19} color={A[item.tone]}/>
+            <span><strong>{item.title}</strong><small>{item.sub}</small></span>
+            <small>{item.unread && "Nova · "}{item.time}</small>
+          </button>
+        ))}
+        {!notifications.length && <p className="aq-empty">As notificações em tempo real ainda não estão disponíveis.</p>}
       </div>
-    </div>
+    </AdminDialog>
   );
 };
-
 
 const Skeleton = ({ w="100%", h=14, r=R.sm, style:sx={} }) => (
   <div style={{
@@ -956,21 +905,10 @@ const useLiveTime = () => {
   return now;
 };
 
-const formatGreeting = (date) => {
-  const h = date.getHours();
-  if (h < 12) return "Bom dia";
-  if (h < 18) return "Boa tarde";
-  return "Boa noite";
-};
-
 const formatDateBR = (date) => {
   const dias = ["Domingo","Segunda","Terça","Quarta","Quinta","Sexta","Sábado"];
   const meses = ["jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"];
   return `${dias[date.getDay()]}, ${date.getDate()} ${meses[date.getMonth()]}`;
-};
-
-const formatTimeBR = (date) => {
-  return date.toLocaleTimeString("pt-BR", { hour:"2-digit", minute:"2-digit" });
 };
 
 // ─── ÁTOMOS ───────────────────────────────────────────────────────────────
@@ -1041,13 +979,13 @@ const Sparkline = ({ data=[], color, height=30, width=120 }) => {
   );
 };
 
-const Donut = ({ pct, color, size=52, label }) => {
+const Donut = ({ pct, color, size=52, label, labelClassName }) => {
   const r=20, circ=2*Math.PI*r;
   const [cur, setCur] = useState(0);
   useEffect(() => { const t=setTimeout(()=>setCur(pct),300); return ()=>clearTimeout(t); },[pct]);
   const dash=(cur/100)*circ;
   return (
-    <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
+    <div role="img" aria-label={label ? `${label}: ${pct}%` : undefined} style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
       <svg width={size} height={size} viewBox="0 0 52 52">
         <circle cx={26} cy={26} r={r} fill="none" stroke={`${color}18`} strokeWidth={4.5}/>
         <circle cx={26} cy={26} r={r} fill="none" stroke={color} strokeWidth={4.5}
@@ -1056,7 +994,7 @@ const Donut = ({ pct, color, size=52, label }) => {
         <text x={26} y={30} textAnchor="middle" fill={color} fontSize={10} fontWeight={700}
           fontFamily={SHARED.fontMono}>{cur}%</text>
       </svg>
-      {label && <span style={{ color:A.textMuted, fontSize:9, textAlign:"center" }}>{label}</span>}
+      {label && <span className={labelClassName} style={{ color:labelClassName?"var(--aq-muted)":A.textMuted, fontSize:labelClassName?11:9, textAlign:"center" }}>{label}</span>}
     </div>
   );
 };
@@ -1065,6 +1003,8 @@ const Donut = ({ pct, color, size=52, label }) => {
 const Ico = ({ n, size=14, color }) => {
   const c = color||"currentColor";
   const icons = {
+    moon:     <path d="M20 15a8 8 0 0 1-11-11 8.5 8.5 0 1 0 11 11Z" stroke={c} strokeWidth="1.5" fill="none" strokeLinejoin="round"/>,
+    more:     <><circle cx="5" cy="12" r="1.5" fill={c}/><circle cx="12" cy="12" r="1.5" fill={c}/><circle cx="19" cy="12" r="1.5" fill={c}/></>,
     sun:      <><circle cx={12} cy={12} r={4} stroke={c} strokeWidth="1.4" fill="none"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke={c} strokeWidth="1.4" strokeLinecap="round"/></>,
     calendar: <><rect x={3} y={4} width={15} height={14} rx={2} stroke={c} strokeWidth="1.4" fill="none"/><path d="M16 2v4M8 2v4M3 9h15" stroke={c} strokeWidth="1.4" strokeLinecap="round"/></>,
     clients:  <><circle cx={9} cy={7} r={3} stroke={c} strokeWidth="1.4" fill="none"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" stroke={c} strokeWidth="1.4" fill="none" strokeLinecap="round"/><circle cx={17} cy={7} r={2.5} stroke={c} strokeWidth="1.4" fill="none"/><path d="M19.5 20c0-2.5-1.8-4.5-4-5" stroke={c} strokeWidth="1.4" fill="none" strokeLinecap="round"/></>,
@@ -1094,7 +1034,7 @@ const Ico = ({ n, size=14, color }) => {
     logout:   <><path d="M9 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h4" stroke={c} strokeWidth="1.4" fill="none" strokeLinecap="round"/><path d="M16 17l5-5-5-5M21 12H9" stroke={c} strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round"/></>,
   };
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" style={{ flexShrink:0, display:"block" }}>
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" style={{ flexShrink:0, display:"block" }}>
       {icons[n] || <circle cx={12} cy={12} r={5} stroke={c} strokeWidth="1.4" fill="none"/>}
     </svg>
   );
@@ -1164,95 +1104,9 @@ const Btn = ({ children, variant="primary", size="md", onClick, style:sx={}, dis
 };
 
 // ─── ZERO-THINK BANNER (v7: persiste dismiss na sessão) ───────────────────
-const ZeroThinkBanner = ({ trigger, onDismiss }) => {
-  const [confirmed, setConfirmed] = useState(false);
-  const confirm = () => {
-    setConfirmed(true);
-    setTimeout(onDismiss, 1200);
-  };
-  if (!trigger) return null;
-  return (
-    <div style={{
-      position:"fixed", top:S.lg, right:S.lg, zIndex:1000,
-      width:320, animation:`slideIn ${M.enter}`,
-    }}>
-      <div style={{
-        background:A.bg2, border:`1px solid ${A.purple}40`,
-        borderRadius:R.xl, padding:S.lg,
-        boxShadow:`0 16px 40px #00000080, 0 0 0 1px ${A.purple}20, 0 0 24px ${A.purple}18`,
-      }}>
-        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:S.md }}>
-          <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-            <div style={{
-              width:30, height:30, borderRadius:R.md,
-              background:`${A.purple}18`, border:`1px solid ${A.purple}30`,
-              display:"flex", alignItems:"center", justifyContent:"center",
-            }}><Ico n="zap" size={14} color={A.purple}/></div>
-            <div>
-              <div style={{ color:A.textPri, fontWeight:700, fontSize:11.5 }}>Cancelamento detectado</div>
-              <div style={{ color:A.textMuted, fontSize:9 }}>{trigger.slot} · {trigger.client} · agora</div>
-            </div>
-          </div>
-          <div onClick={onDismiss} style={{ cursor:"pointer", padding:2 }}>
-            <Ico n="close" size={14} color={A.textMuted}/>
-          </div>
-        </div>
-        <div style={{
-          background:`${A.purple}0C`, border:`1px solid ${A.purple}20`,
-          borderRadius:R.md, padding:"9px 12px", marginBottom:10,
-        }}>
-          <div style={{ color:A.purple, fontSize:11, fontWeight:600, marginBottom:3 }}>
-            ⚡ Fila automática pronta — {trigger.waitlist.length} aguardando
-          </div>
-          <div style={{ color:A.textSec, fontSize:9.5 }}>Quem notificar primeiro?</div>
-        </div>
-        {trigger.waitlist.map((w,i)=>(
-          <div key={i} style={{
-            display:"flex", alignItems:"center", gap:10,
-            padding:"8px 0",
-            borderBottom:i<trigger.waitlist.length-1?`1px solid ${A.border}`:"none",
-          }}>
-            <div style={{ width:6, height:6, borderRadius:"50%", background:i===0?A.amber:A.textMuted, flexShrink:0,
-              boxShadow:i===0?`0 0 5px ${A.amber}88`:"none" }} />
-            <div style={{ flex:1 }}>
-              <span style={{ color:A.textPri, fontSize:12, fontWeight:600 }}>{w.nome}</span>
-              <span style={{ color:A.textMuted, fontSize:9, marginLeft:6 }}>nível {w.nivel}</span>
-            </div>
-            <ScoreDot score={w.score}/>
-            {i===0&&<Badge color={A.amber}>Prioridade</Badge>}
-          </div>
-        ))}
-        <div style={{ display:"flex", gap:S.sm, marginTop:12 }}>
-          <button onClick={confirm} style={{
-            flex:1,
-            background:confirmed?`${A.green}18`:A.purple,
-            color:confirmed?A.green:"#fff",
-            border:`1px solid ${confirmed?A.green+"40":"transparent"}`,
-            borderRadius:R.md, padding:"8px",
-            fontSize:10, fontWeight:700, cursor:"pointer",
-            transition:`all ${M.base}`,
-            boxShadow:confirmed?"none":`0 0 14px ${A.purple}44`,
-            fontFamily:SHARED.fontAdmin,
-          }}>
-            {confirmed?"✓ Notificado!":"Notificar Felipe G."}
-          </button>
-          <button onClick={onDismiss} style={{
-            flex:1, background:A.bg3, color:A.textSec,
-            border:`1px solid ${A.border}`,
-            borderRadius:R.md, padding:"8px",
-            fontSize:10, fontWeight:600, cursor:"pointer",
-            fontFamily:SHARED.fontAdmin,
-          }}>Ver todos</button>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-// ─── MORNING BRIEFING (v7: data dinâmica, fix: ignore vs dismiss) ──────────
-const generateSuggestions = () => {
+const generateSuggestions = (agenda) => {
   const suggestions = [];
-  const riscoHoje = DB.agenda
+  const riscoHoje = agenda
     .filter(s => s.status === "risco" && s.clienteId)
     .map(s => DB.clientes.find(c => c.id === s.clienteId))
     .filter(Boolean);
@@ -1261,19 +1115,15 @@ const generateSuggestions = () => {
     suggestions.push({
       id: "risco_falta", tipo: "faltaHoje", icon: "warning", color: A.amber,
       title: `${riscoHoje.length} cliente${riscoHoje.length > 1 ? "s" : ""} com risco de falta hoje`,
-      detail: `${nomes}. Sinal parcial reduz no-show em ~78%.`,
-      primary: riscoHoje.length > 1 ? `Ativar sinal nos ${riscoHoje.length}` : "Ativar sinal",
-      secondary: "Ver clientes",
+      detail: `${nomes}. Revise o horário e a necessidade de sinal.`,
     });
   }
-  const vagos = DB.agenda.filter(s => s.status === "vago");
+  const vagos = agenda.filter(s => s.status === "vago");
   if (vagos.length > 0 && DB.waitlist.length > 0) {
     suggestions.push({
       id: "vago_premium", tipo: "vagoPremium", icon: "spark", color: A.cyan,
       title: `${vagos.length} horário${vagos.length > 1 ? "s" : ""} vago${vagos.length > 1 ? "s" : ""} · ${DB.waitlist.length} na fila`,
-      detail: `${vagos.map(v => v.hora).join(", ")} sem reserva. Fila pronta para notificação automática.`,
-      primary: "Disparar para waitlist",
-      secondary: "Ver agenda",
+      detail: `${vagos.map(v => v.hora).join(", ")} disponível para encaixe.`,
     });
   }
   const vipReativ = DB.clientes
@@ -1283,509 +1133,189 @@ const generateSuggestions = () => {
     suggestions.push({
       id: `vip_reativ_${vipReativ.id}`, tipo: "vipReativacao", icon: "star", color: A.purple,
       title: `${vipReativ.nome} — ${vipReativ.nivel} pronto para reativar`,
-      detail: `${vipReativ.visitas} visitas, score ${vipReativ.score}. Sem agendar há ${vipReativ.diasSemVisitar} dias. Gasto total R$ ${vipReativ.gasto}.`,
-      primary: "Sugerir recorrência",
-      secondary: "Ver perfil",
+      detail: `${vipReativ.visitas} visitas, score ${vipReativ.score}. Sem agendar há ${vipReativ.diasSemVisitar} dias. Gasto total ${moneyBRL.format(vipReativ.gasto)}.`,
     });
   }
   return suggestions;
 };
 
-const MorningBriefing = () => {
-  const toast = useToast();
-  const governance = useRef(createGovernance());
-  const now = useLiveTime();
-  const allSuggestions = generateSuggestions();
-  const ordered = IPE.resolve(allSuggestions);
-  const [dismissed, setDismissed] = useState({});
-  const [acting, setActing] = useState({});
-
-  // v8: ação primária = dismiss + toast feedback
-  const actPrimary = useCallback((id, s) => {
-    governance.current.dismiss(id);
-    setActing(prev=>({...prev,[id]:true}));
-    setTimeout(()=>setDismissed(d=>({...d,[id]:true})),280);
-    if(s) toast(s.primary+" · ação registrada", s.color, s.icon);
-  },[toast]);
-
-  const actIgnore = useCallback((id) => {
-    governance.current.ignore(id);
-    setActing(prev=>({...prev,[id]:true}));
-    setTimeout(()=>setDismissed(d=>({...d,[id]:true})),280);
-  },[]);
-
-  const visible = ordered.filter(s=>!dismissed[s.id]&&governance.current.shouldShow(s.id));
-
-  return (
-    <Card style={{ position:"relative", overflow:"hidden",
-      background:`linear-gradient(160deg, ${A.bg2} 0%, ${A.bg1} 100%)` }}>
-      <div style={{ position:"absolute", top:-60, right:-60, width:220, height:220,
-        borderRadius:"50%", background:`radial-gradient(circle, ${A.cyan}08 0%, transparent 70%)`,
-        pointerEvents:"none" }} />
-      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:S.lg }}>
-        <div>
-          <div style={{ display:"flex", alignItems:"center", gap:7, marginBottom:4 }}>
-            <Ico n="sun" size={13} color={A.amber}/>
-            {/* v7: data dinâmica, não hardcoded */}
-            <span style={{ color:A.textMuted, fontSize:10, letterSpacing:"0.12em", textTransform:"uppercase", fontWeight:600 }}>
-              {formatGreeting(now)} · {formatDateBR(now)}
-            </span>
-          </div>
-          <div style={{ color:A.textPri, fontSize:21, fontWeight:700, letterSpacing:"-0.02em", lineHeight:1.2 }}>
-            {visible.length===0
-              ? "Tudo certo por aqui. Boa operação."
-              : <>Hoje você tem{" "}
-                  <span style={{ color:A.cyan }}>{visible.length} {visible.length===1?"decisão":"decisões"}</span>
-                  {" "}que valem atenção.</>
-            }
-          </div>
-          <div style={{ color:A.textSec, fontSize:11, marginTop:4 }}>
-            Sistema ativo · Priorizado por impacto financeiro
-          </div>
-        </div>
-        <div style={{ display:"flex", alignItems:"center", gap:6, padding:"5px 10px",
-          borderRadius:R.md, background:`${A.green}0D`, border:`1px solid ${A.green}22` }}>
-          <span style={{ width:6, height:6, borderRadius:"50%", background:A.green,
-            boxShadow:`0 0 6px ${A.green}`, animation:"pulse 2s ease-in-out infinite" }}/>
-          <span style={{ color:A.green, fontSize:10, fontWeight:600 }}>Motor ativo</span>
-        </div>
-      </div>
-      <div style={{ display:"flex", flexDirection:"column", gap:S.sm }}>
-        {visible.map(s=>(
-          <div key={s.id} style={{
-            display:"flex", alignItems:"center", gap:S.md,
-            padding:`${S.md}px ${S.lg}px`,
-            background:A.bg3, border:`1px solid ${A.border}`, borderRadius:R.lg,
-            transition:`all ${M.base}`,
-            transform:acting[s.id]?"translateX(14px)":"translateX(0)",
-            opacity:acting[s.id]?0:1,
-          }}>
-            <div style={{
-              width:32, height:32, borderRadius:R.md, flexShrink:0,
-              background:`${s.color}12`, border:`1px solid ${s.color}25`,
-              display:"flex", alignItems:"center", justifyContent:"center",
-            }}><Ico n={s.icon} size={14} color={s.color}/></div>
-            <div style={{ flex:1, minWidth:0 }}>
-              <div style={{ color:A.textPri, fontSize:12.5, fontWeight:600, marginBottom:2 }}>{s.title}</div>
-              <div style={{ color:A.textSec, fontSize:10.5, lineHeight:1.5 }}>{s.detail}</div>
-            </div>
-            <div style={{ display:"flex", gap:S.xs, flexShrink:0 }}>
-              {/* v8: toast feedback em todas as ações */}
-              <Btn variant="ghost" size="sm" onClick={()=>actIgnore(s.id)}>Ignorar</Btn>
-              <Btn variant="secondary" size="sm" onClick={()=>actPrimary(s.id, s)}>{s.secondary}</Btn>
-              <Btn size="sm" onClick={()=>actPrimary(s.id, s)}
-                style={{ background:`${s.color}18`, color:s.color, borderColor:`${s.color}30` }}>
-                {s.primary}
-              </Btn>
-            </div>
-          </div>
-        ))}
-        {visible.length===0&&(
-          <div style={{
-            padding:S.lg, background:`${A.green}08`, border:`1px solid ${A.green}20`,
-            borderRadius:R.lg, color:A.textSec, fontSize:11,
-            display:"flex", alignItems:"center", gap:8,
-            animation:`fadeUp ${M.base}`,
-          }}>
-            <Ico n="check" size={14} color={A.green}/>
-            Todas as decisões foram tratadas. O sistema avisa se algo mudar.
-          </div>
-        )}
-      </div>
-    </Card>
-  );
-};
-
-// ─── KPI STRIP ────────────────────────────────────────────────────────────
-const KPIStrip = () => {
-  const [open, setOpen] = useState(false);
-  const loaded = useLoader(600);
-  const live = DB._kpis || null;  // presente só no modo real (vem do backend)
-  const emRisco = DB.clientes.filter(c=>BE.shouldFlagRisk(c)).length;
-  const presenca = live && live.agendamentosHoje ? Math.round(live.confirmados/live.agendamentosHoje*100) : null;
-  const kpis = live ? [
-    { label:"Faturado hoje", value:`R$ ${live.faturadoHoje.toLocaleString("pt-BR")}`, sub:`${live.agendamentosHoje} agendamento${live.agendamentosHoje===1?"":"s"}`, delta:"", pos:true,  color:A.blue,  spark:[310,420,380,490,440,520,live.faturadoHoje||1] },
-    { label:"Presença",      value: presenca!=null?`${presenca}%`:"—",                 sub:`${live.confirmados} de ${live.agendamentosHoje}`,                          delta:"", pos:true,  color:A.green, spark:[80,83,78,85,82,88,presenca||0] },
-    { label:"Clientes",      value: String(live.totalClientes),                          sub:"cadastrados",                                                              delta:"", pos:true,  color:A.cyan,  spark:[65,68,66,70,69,71,72] },
-    { label:"Em risco",      value: String(emRisco),                                     sub:"Score < 5",                                                                delta:"", pos:false, color:A.red,   spark:[5,4,6,3,5,4,emRisco] },
-  ] : [
-    { label:"Faturamento", value:"R$ 487", sub:"Meta R$ 600", delta:"+12%", pos:true,  color:A.blue,  spark:[310,420,380,490,440,520,487] },
-    { label:"Presença",    value:"87%",    sub:"7 de 8",      delta:"+3%",  pos:true,  color:A.green, spark:[80,83,78,85,82,88,87] },
-    { label:"Recorrência", value:"72%",    sub:"Voltaram",    delta:"+2%",  pos:true,  color:A.cyan,  spark:[65,68,66,70,69,71,72] },
-    { label:"Em risco",    value:"3",      sub:"Score < 4",   delta:"+1",   pos:false, color:A.red,   spark:[5,4,6,3,5,4,3] },
-  ];
-  return (
-    <Card pad={false} style={{ overflow:"hidden" }}>
-      <div onClick={()=>setOpen(!open)} style={{
-        display:"flex", alignItems:"center", justifyContent:"space-between",
-        padding:`${S.md}px ${S.xl}px`, cursor:"pointer",
-        borderBottom:open?`1px solid ${A.border}`:"none",
-        transition:`border-bottom-color ${M.micro}`,
-      }}>
-        <div style={{ display:"flex", alignItems:"center", gap:12 }}>
-          <span style={{ color:A.textMuted, fontSize:9.5, letterSpacing:"0.1em", textTransform:"uppercase", fontWeight:600 }}>
-            Métricas do dia
-          </span>
-          {!open&&loaded&&(
-            <div style={{ display:"flex", gap:16, animation:`fadeUp ${M.base}` }}>
-              {kpis.map(k=>(
-                <div key={k.label} style={{ display:"flex", alignItems:"center", gap:5 }}>
-                  <span style={{ color:A.textSec, fontSize:10 }}>{k.label}</span>
-                  <span style={{ color:k.color, fontSize:11.5, fontWeight:700, fontFamily:SHARED.fontMono }}>{k.value}</span>
-                  <span style={{ color:k.pos?A.green:A.red, fontSize:9.5, fontWeight:600 }}>
-                    {k.delta ? <>{k.pos?"↑":"↓"} {k.delta}</> : null}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          {!open&&!loaded&&(
-            <div style={{ display:"flex", gap:16 }}>
-              {kpis.map(k=><Skeleton key={k.label} w={80} h={14} r={R.sm}/>)}
-            </div>
-          )}
-        </div>
-        <div style={{ transition:`transform ${M.base}`, transform:open?"rotate(180deg)":"rotate(0)" }}>
-          <Ico n="chevron" size={12} color={A.textMuted}/>
-        </div>
-      </div>
-      {open&&(
-        <div className="aq-grid-1" style={{ display:"grid", gridTemplateColumns:"repeat(4, 1fr)", gap:1, background:A.border }}>
-          {kpis.map((k,i)=>(
-            <div key={k.label}
-              style={{ background:A.bg2, padding:`${S.lg}px ${S.xl}px`,
-                transition:`transform ${M.micro}`, cursor:"default",
-                animation:`fadeUp ${M.enter} ${i*60}ms both` }}
-              onMouseEnter={e=>e.currentTarget.style.transform="translateY(-1px)"}
-              onMouseLeave={e=>e.currentTarget.style.transform="translateY(0)"}
-            >
-              <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:10 }}>
-                <div>
-                  <div style={{ color:A.textMuted, fontSize:9.5, letterSpacing:"0.07em", textTransform:"uppercase", fontWeight:600, marginBottom:5 }}>{k.label}</div>
-                  <div style={{ color:A.textPri, fontSize:23, fontWeight:800, fontFamily:SHARED.fontMono, letterSpacing:"-0.04em", lineHeight:1 }}>{k.value}</div>
-                  <div style={{ color:A.textSec, fontSize:10, marginTop:4 }}>{k.sub}</div>
-                </div>
-                <span style={{ color:k.pos?A.green:A.red, fontSize:10, fontWeight:600 }}>{k.delta ? <>{k.pos?"↑":"↓"} {k.delta}</> : null}</span>
-              </div>
-              <Sparkline data={k.spark} color={k.color} width={140} height={28}/>
-            </div>
-          ))}
-        </div>
-      )}
-    </Card>
-  );
-};
-
-// ─── SIDEBAR ──────────────────────────────────────────────────────────────
-const Sidebar = ({ active, setActive }) => {
-  const { mode, perfil, logout } = useLive();
-  // v8: badges calculados dinamicamente a partir do DB
-  const nav = [
-    { id:"dash",     label:"Hoje",       icon:"sun",      badge:null },
-    { id:"agenda",   label:"Agenda",     icon:"calendar", badge:String(DB.agenda.length) },
-    { id:"clients",  label:"Clientes",   icon:"clients",  badge:null },
-    { id:"crm",      label:"CRM",        icon:"crm",      badge:String(DB.clientes.filter(c=>BE.shouldFlagRisk(c)).length) },
-    { id:"finance",  label:"Financeiro", icon:"finance",  badge:null },
-    { id:"caixa",    label:"Caixa",      icon:"finance",  badge:null },
-    { id:"loyalty",  label:"Fidelização",icon:"loyalty",  badge:null },
-    { id:"waitlist", label:"Fila de espera", icon:"waitlist", badge:String(DB.waitlist.length) },
-    { id:"reports",  label:"Relatórios", icon:"reports",  badge:null },
-    { id:"config",   label:"Configurações", icon:"settings", badge:null },
-    { id:"system",   label:"Sistema",    icon:"cpu",      badge:null },
-  ];
-  return (
-    <div style={{
-      width:204, background:A.bg1, borderRight:`1px solid ${A.border}`,
-      display:"flex", flexDirection:"column", height:"100%", flexShrink:0,
-    }}>
-      <div style={{ padding:"20px 14px 16px", borderBottom:`1px solid ${A.border}` }}>
-        <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-          <div style={{
-            width:32, height:32, borderRadius:R.md,
-            background:`linear-gradient(135deg, ${A.blue}CC, ${A.cyan}88)`,
-            display:"flex", alignItems:"center", justifyContent:"center",
-            boxShadow:`0 0 12px ${A.blue}30`,
-          }}><Ico n="cut" size={15} color="#fff"/></div>
-          <div>
-            <div style={{ color:A.textPri, fontWeight:800, fontSize:13, letterSpacing:"0.04em" }}>AQUINO</div>
-            <div style={{ color:A.textMuted, fontSize:8, letterSpacing:"0.1em", textTransform:"uppercase" }}>Barbearia & Estética</div>
-          </div>
-        </div>
-      </div>
-      <div style={{ padding:"10px 6px", flex:1, overflowY:"auto" }}>
-        {nav.map(item=>{
-          const isActive=active===item.id;
-          return (
-            <div key={item.id} onClick={()=>setActive(item.id)}
-              style={{
-                display:"flex", alignItems:"center", gap:9,
-                padding:"7px 10px", borderRadius:R.md, marginBottom:1,
-                cursor:"pointer", position:"relative",
-                background:isActive?`${A.blue}12`:"transparent",
-                border:`1px solid ${isActive?A.blue+"25":"transparent"}`,
-                transition:`all ${M.micro}`,
-              }}
-              onMouseEnter={e=>!isActive&&(e.currentTarget.style.background=A.bg3)}
-              onMouseLeave={e=>!isActive&&(e.currentTarget.style.background="transparent")}
-            >
-              {isActive&&<span style={{
-                position:"absolute", left:-6, top:"50%", transform:"translateY(-50%)",
-                width:2, height:14, borderRadius:2, background:A.cyan,
-                boxShadow:`0 0 6px ${A.cyan}88`,
-              }}/>}
-              <Ico n={item.icon} size={14} color={isActive?A.cyan:A.textMuted}/>
-              <span style={{ color:isActive?A.textPri:A.textSec, fontSize:12, fontWeight:isActive?600:400, flex:1 }}>
-                {item.label}
-              </span>
-              {item.badge&&(
-                <span style={{
-                  background:isActive?A.blue:A.bg4, color:isActive?"#fff":A.textMuted,
-                  borderRadius:R.pill, padding:"1px 6px", fontSize:9, fontWeight:700,
-                }}>{item.badge}</span>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      <div style={{ padding:"12px 12px", borderTop:`1px solid ${A.border}` }}>
-        <div style={{ display:"flex", alignItems:"center", gap:9, marginBottom:8 }}>
-          <div style={{
-            width:30, height:30, borderRadius:"50%", flexShrink:0,
-            background:`linear-gradient(135deg, ${A.blue}99, ${A.purple}88)`,
-            display:"flex", alignItems:"center", justifyContent:"center",
-            color:"#fff", fontSize:12, fontWeight:700,
-          }}>A</div>
-          <div style={{ flex:1, minWidth:0 }}>
-            <div style={{ color:A.textPri, fontSize:11, fontWeight:600 }}>
-              {perfil ? `Aquino · ${perfil}` : "Aquino Admin"}
-            </div>
-            <div style={{ color:A.textMuted, fontSize:9 }}>Ipatinga · MG</div>
-          </div>
-          <span style={{
-            fontSize:7.5, fontWeight:700, letterSpacing:"0.06em", padding:"2px 5px", borderRadius:R.pill,
-            background: mode==="real" ? `${A.green}1A` : `${A.amber}1A`,
-            color: mode==="real" ? A.green : A.amber,
-            border:`1px solid ${mode==="real"?A.green:A.amber}33`,
-          }}>{mode==="real" ? "AO VIVO" : "DEMO"}</span>
-        </div>
-        {mode==="real" && (
-          <div onClick={logout} style={{
-            display:"flex", alignItems:"center", justifyContent:"center", gap:7,
-            padding:"7px 10px", borderRadius:R.md, cursor:"pointer",
-            background:A.bg2, border:`1px solid ${A.border}`, color:A.textSec, fontSize:11, fontWeight:600,
-            transition:`all ${M.micro}`,
-          }}
-            onMouseEnter={e=>{ e.currentTarget.style.borderColor=A.red+"55"; e.currentTarget.style.color=A.red; }}
-            onMouseLeave={e=>{ e.currentTarget.style.borderColor=A.border; e.currentTarget.style.color=A.textSec; }}
-          >
-            <Ico n="logout" size={13} color="currentColor"/> Sair
-          </div>
-        )}
-      </div>
-    </div>
-  );
-};
-
-// ─── TOPBAR (v8: busca funcional + painel de notificações) ───────────────
-const Topbar = ({ title, subtitle, onSearchOpen, onNotifsOpen, notifsOpen, unreadCount, mobile, onMenu }) => {
-  const now = useLiveTime();
-  const light = isLight();
-  return (
-    <div style={{
-      height:54, background:A.bg1, borderBottom:`1px solid ${A.border}`,
-      display:"flex", alignItems:"center", padding:`0 ${mobile?S.md:S.xxl}px`,
-      justifyContent:"space-between", flexShrink:0, position:"relative", zIndex:100, gap:8,
-    }}>
-      <div style={{display:"flex",alignItems:"center",gap:10,minWidth:0}}>
-        {mobile && (
-          <div onClick={onMenu} aria-label="Menu" style={{
-            width:34, height:34, borderRadius:R.md, flexShrink:0,
-            background:A.bg2, border:`1px solid ${A.border}`,
-            display:"flex", alignItems:"center", justifyContent:"center", cursor:"pointer",
-          }}><Ico n="menu" size={16} color={A.textSec}/></div>
-        )}
-        <div style={{minWidth:0}}>
-          <div style={{ color:A.textPri, fontWeight:700, fontSize:14, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{title}</div>
-          {subtitle&&<div className={mobile?"aq-hide-mobile":undefined} style={{ color:A.textMuted, fontSize:10, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{subtitle}</div>}
-        </div>
-      </div>
-      <div style={{ display:"flex", alignItems:"center", gap:S.sm }}>
-        {/* Relógio ao vivo (oculto no celular) */}
-        {!mobile && (
-          <div style={{
-            display:"flex", alignItems:"center", gap:6,
-            padding:"5px 10px", borderRadius:R.md,
-            background:A.bg2, border:`1px solid ${A.border}`,
-          }}>
-            <span style={{ color:A.textMuted, fontSize:10, fontFamily:SHARED.fontMono }}>{formatTimeBR(now)}</span>
-          </div>
-        )}
-        {/* busca funcional (oculta no celular) */}
-        {!mobile && (
-          <div onClick={onSearchOpen} style={{
-            display:"flex", alignItems:"center", gap:7,
-            background:A.bg2, border:`1px solid ${A.border}`,
-            borderRadius:R.md, padding:"7px 12px", cursor:"pointer", minWidth:190,
-            transition:`border-color ${M.micro}`,
-          }}
-            onMouseEnter={e=>e.currentTarget.style.borderColor=A.borderHi}
-            onMouseLeave={e=>e.currentTarget.style.borderColor=A.border}
-          >
-            <Ico n="search" size={12} color={A.textMuted}/>
-            <span style={{ color:A.textMuted, fontSize:11, flex:1 }}>Buscar…</span>
-            <span style={{ color:A.textMuted, fontSize:9, background:A.bg3, borderRadius:3, padding:"1px 5px", fontFamily:SHARED.fontMono }}>⌘K</span>
-          </div>
-        )}
-        {/* botão de tema claro/escuro */}
-        <div onClick={toggleTheme} aria-label="Alternar tema" title="Tema claro / escuro" style={{
-          width:34, height:34, borderRadius:R.md, flexShrink:0,
-          background:A.bg2, border:`1px solid ${A.border}`,
-          display:"flex", alignItems:"center", justifyContent:"center", cursor:"pointer",
-          transition:`all ${M.micro}`,
-        }}
-          onMouseEnter={e=>e.currentTarget.style.borderColor=A.borderHi}
-          onMouseLeave={e=>e.currentTarget.style.borderColor=A.border}
-        >
-          <span style={{fontSize:15,lineHeight:1}}>{light?"☾":"☀"}</span>
-        </div>
-        {/* sino com dropdown de notificações */}
-        <div style={{ position:"relative" }}>
-          <div onClick={onNotifsOpen} style={{
-            width:34, height:34, borderRadius:R.md,
-            background:notifsOpen?A.bg3:A.bg2,
-            border:`1px solid ${notifsOpen?A.borderHi:A.border}`,
-            display:"flex", alignItems:"center", justifyContent:"center", cursor:"pointer",
-            transition:`all ${M.micro}`,
-          }}><Ico n="bell" size={14} color={unreadCount>0?A.red:A.textSec}/></div>
-          {unreadCount>0&&(
-            <div style={{ position:"absolute", top:-3, right:-3, minWidth:16, height:16, borderRadius:R.pill,
-              background:A.red, border:`1.5px solid ${A.bg1}`, display:"flex", alignItems:"center",
-              justifyContent:"center", fontSize:8, color:"#fff", fontWeight:700, padding:"0 3px" }}>
-              {unreadCount}
-            </div>
-          )}
-        </div>
-        {!mobile && <Btn variant="primary" size="md"><Ico n="plus" size={12} color="#fff"/>Agendar</Btn>}
-      </div>
-    </div>
-  );
-};
-
-
-// ─── AGENDA DO DIA ────────────────────────────────────────────────────────
-const AgendaDia = () => {
-  const toast = useToast();
-  const loaded = useLoader(700);
-  const [hover, setHover] = useState(null);
-  const cfg = {
-    realizado: {color:A.green, label:"Realizado"},
-    confirmado:{color:A.cyan,  label:"Confirmado"},
-    aguardando:{color:A.amber, label:"Aguardando"},
-    intervalo: {color:A.textMuted, label:"Intervalo"},
-    risco:     {color:A.red,   label:"Risco"},
-    fila:      {color:A.purple,label:"Fila"},
-    vago:      {color:A.bg4,   label:"Vago"},
+const MorningBriefing = ({ agenda, navigate }) => {
+  const [dismissed, setDismissed] = useState([]);
+  const suggestions = IPE.resolve(generateSuggestions(agenda)).filter(item => !dismissed.includes(item.id));
+  const risk = agenda.find(slot => slot.status === "risco");
+  const destinations = {
+    faltaHoje: ["Revisar atendimento", "agenda", risk?.id],
+    vagoPremium: ["Ver vagas", "agenda", agenda.find(slot => slot.status === "vago")?.id],
+    vipReativacao: ["Ver clientes para reativar", "clients"],
   };
-  const ags = DB.agenda || [];
-  const totalH = ags.length;
-  const confirmadosH = ags.filter(s=>["confirmado","realizado"].includes(s.status)).length;
-  const riscosH = ags.filter(s=>s.status==="risco").length;
   return (
-    <Card>
-      <SectionHead title="Agenda · Hoje" sub={`${totalH} horário${totalH===1?"":"s"} · ${confirmadosH} confirmado${confirmadosH===1?"":"s"}`}
-        action={loaded?<div style={{display:"flex",gap:5}}>
-          <Badge color={A.green} dot>{confirmadosH} ok</Badge>
-          {riscosH>0 && <Badge color={A.red} dot>{riscosH} risco</Badge>}
-        </div>:null}
-      />
-      {!loaded?(
-        <div style={{display:"flex",flexDirection:"column",gap:2}}>
-          {Array(7).fill(0).map((_,i)=>(
-            <div key={i} style={{display:"flex",gap:10,padding:"9px 0",alignItems:"center"}}>
-              <Skeleton w={36} h={11}/>
-              <Skeleton w={3} h={28} r={2}/>
-              <div style={{flex:1,display:"flex",flexDirection:"column",gap:4}}>
-                <Skeleton h={11} w="55%"/>
-                <Skeleton h={9} w="40%"/>
-              </div>
-              <Skeleton h={20} w={70} r={R.sm}/>
+    <section className="aq-panel aq-briefing" aria-labelledby="aq-decisions">
+      <header className="aq-section-head"><h2 id="aq-decisions">Decisões do dia</h2></header>
+      {suggestions.map(item => {
+        const [label, page, id] = destinations[item.tipo];
+        return (
+          <div className="aq-decision" key={item.id}>
+            <span className="aq-decision-icon" style={{ color: item.color }}><Ico n={item.icon} size={20}/></span>
+            <div><strong>{item.title}</strong><p>{item.detail}</p></div>
+            <div className="aq-decision-actions">
+              <button type="button" className="aq-btn aq-quiet" onClick={() => setDismissed(items => [...items, item.id])}>Ignorar</button>
+              <button type="button" className="aq-btn" onClick={() => navigate(page, id, item.tipo === "vipReativacao" ? "reativacao" : null)}>{label}</button>
             </div>
-          ))}
-        </div>
-      ):(
-        <div style={{display:"flex",flexDirection:"column",gap:1,animation:`fadeUp ${M.base}`}}>
-          {DB.agenda.map((s,i)=>{
-            const st=cfg[s.status]||cfg.vago;
-            const isRisco=s.status==="risco";
-            const isVago=s.status==="vago";
-            const cliente=s.clienteId?DB.clientes.find(c=>c.id===s.clienteId):null;
-            return (
-              <div key={i}
-                onMouseEnter={()=>setHover(i)}
-                onMouseLeave={()=>setHover(null)}
-                style={{
-                  display:"flex", alignItems:"center", gap:10,
-                  padding:"9px 10px", borderRadius:R.md, cursor:"pointer",
-                  background:isRisco?`${A.red}09`:hover===i?A.bg3:"transparent",
-                  border:`1px solid ${isRisco?A.red+"20":"transparent"}`,
-                  transition:`all ${M.micro}`,
-                  transform:hover===i&&!isRisco?"translateX(2px)":"translateX(0)",
-                }}>
-                <div style={{color:A.textMuted,fontSize:10.5,fontFamily:SHARED.fontMono,width:36,flexShrink:0}}>{s.hora}</div>
-                <div style={{width:2.5,height:28,borderRadius:2,background:st.color,flexShrink:0,
-                  boxShadow:isRisco?`0 0 8px ${A.red}66`:"none"}}/>
-                <div style={{flex:1,minWidth:0}}>
-                  <div style={{color:isVago?A.textMuted:A.textPri,fontSize:12,fontWeight:isVago?400:600,
-                    whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{s.nome}</div>
-                  <div style={{color:A.textSec,fontSize:10}}>{s.servico}</div>
-                  {s.obs&&<div style={{color:A.textMuted,fontSize:9.5,fontStyle:"italic",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>Obs: {s.obs}</div>}
-                </div>
-                <div style={{display:"flex",alignItems:"center",gap:8,flexShrink:0}}>
-                  {cliente&&<ScoreDot score={cliente.score}/>}
-                  <Badge color={st.color}>{st.label}</Badge>
-                </div>
-              </div>
-            );
-          })}
-          {DB.agenda.some(s=>s.status==="risco")&&(()=>{
-            const rs=DB.agenda.find(s=>s.status==="risco");
-            const rc=rs?.clienteId?DB.clientes.find(c=>c.id===rs.clienteId):null;
-            if (!rc) return null;
-            return (
-              <div style={{
-                marginTop:S.md, position:"relative", overflow:"hidden",
-                background:`${A.amber}08`, border:`1px solid ${A.amber}20`,
-                borderRadius:R.md, padding:"10px 13px",
-                display:"flex", alignItems:"center", gap:10,
-                animation:`fadeUp ${M.base} 0.2s both`,
-              }}>
-                <div style={{
-                  position:"absolute", left:0, top:0, bottom:0,
-                  width:3, background:A.amber, borderRadius:`${R.md}px 0 0 ${R.md}px`,
-                }}/>
-                <div style={{marginLeft:6, display:"flex", alignItems:"center", gap:10, flex:1, minWidth:0}}>
-                  <Ico n="warning" size={13} color={A.amber}/>
-                  <div style={{flex:1,minWidth:0}}>
-                    <div style={{color:A.textPri,fontSize:10.5,fontWeight:600}}>
-                      {rc.nome} — {rc.cancelamentos}× cancelamentos · Ativar sinal parcial?
-                    </div>
-                    <div style={{color:A.textMuted,fontSize:9,marginTop:2}}>
-                      Score {rc.score} · {rc.diasSemVisitar}d sem visitar · {rs.hora}
-                    </div>
-                  </div>
-                  <div style={{display:"flex",gap:5,flexShrink:0}}>
-                    <Btn variant="ghost" size="sm">Ignorar</Btn>
-                    <Btn variant="amber" size="sm" onClick={()=>toast(`Sinal enviado para ${rc.nome} · WhatsApp`, A.amber, "phone")}>Ativar sinal</Btn>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
-        </div>
-      )}
-    </Card>
+          </div>
+        );
+      })}
+      {!suggestions.length && <p className="aq-empty">Nenhuma decisão pendente por aqui.</p>}
+    </section>
   );
 };
+
+const DailyMetrics = ({ agenda }) => {
+  const metrics = [
+    ["Horários", agenda.length],
+    ["Confirmados", agenda.filter(slot => ["confirmado", "realizado", "presenca_confirmada"].includes(slot.status)).length],
+    ["Vagas", agenda.filter(slot => slot.status === "vago").length],
+    ["Faturado", moneyBRL.format(DB._kpis?.faturadoHoje ?? DB.financeiro.hoje.faturado)],
+  ];
+  return <dl className="aq-metrics">{metrics.map(([label, value]) =>
+    <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+  )}</dl>;
+};
+
+const ADMIN_NAV = [
+  { label: "Operação", items: [
+    { id: "dash", label: "Hoje", icon: "sun" },
+    { id: "agenda", label: "Agenda", icon: "calendar" },
+    { id: "clients", label: "Clientes", icon: "clients" },
+    { id: "waitlist", label: "Fila de espera", icon: "waitlist" },
+  ] },
+  { label: "Gestão", items: [
+    { id: "crm", label: "CRM", icon: "crm" },
+    { id: "loyalty", label: "Fidelização", icon: "loyalty" },
+    { id: "caixa", label: "Caixa", icon: "finance" },
+    { id: "finance", label: "Financeiro", icon: "activity" },
+    { id: "reports", label: "Relatórios", icon: "reports" },
+  ] },
+  { label: "Administração", items: [
+    { id: "config", label: "Configurações", icon: "settings" },
+    { id: "system", label: "Sistema", icon: "cpu" },
+    { id: "central", label: "Central do Projeto", icon: "reports" },
+  ] },
+];
+
+const Brand = () => (
+  <div className="aq-brand"><span className="aq-brand-mark"><Ico n="cut" size={21}/></span>
+    <span><strong>AQUINO</strong><small>Barbearia & Estética</small></span>
+  </div>
+);
+
+const AdminNavigation = ({ active, navigate }) => (
+  <nav aria-label="Seções do painel" className="aq-nav">
+    {ADMIN_NAV.map(group => (
+      <div className="aq-nav-group" key={group.label}>
+        <p>{group.label}</p>
+        {group.items.map(item => (
+          <button className="aq-nav-link" type="button" key={item.id} aria-current={active === item.id ? "page" : undefined}
+            onClick={() => navigate(item.id)}>
+            <Ico n={item.icon} size={18}/>{item.label}
+          </button>
+        ))}
+      </div>
+    ))}
+  </nav>
+);
+
+const AdminAccount = ({ mode, perfil, logout }) => (
+  <div className="aq-account">
+    <span className="aq-account-avatar" aria-hidden="true">A</span>
+    <span><strong>{perfil || "Aquino Admin"}</strong><small>{mode === "real" ? "Conectado" : "Modo demonstração"}</small></span>
+    {mode === "real" && <button className="aq-icon-btn" aria-label="Sair" type="button" onClick={logout}><Ico n="logout" size={18}/></button>}
+  </div>
+);
+
+const Topbar = ({ title, onSearch, onNotifications, unread, onNew }) => (
+  <header className="aq-topbar">
+    <span className="aq-topbar-title">{title}</span>
+    <div className="aq-topbar-actions">
+      <button className="aq-btn aq-search-trigger" type="button" aria-label="Buscar no painel" onClick={onSearch}>
+        <Ico n="search" size={19}/><span>Buscar</span><kbd>{navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+"}K</kbd>
+      </button>
+      <button className="aq-icon-btn" type="button" aria-label={isLight() ? "Ativar tema escuro" : "Ativar tema claro"} onClick={toggleTheme}>
+        <Ico n={isLight() ? "moon" : "sun"} size={20}/>
+      </button>
+      <button className="aq-icon-btn aq-bell" type="button" aria-label={unread ? `Notificações, ${unread} por ler` : "Notificações"} onClick={onNotifications}>
+        <Ico n="bell" size={20}/>{unread > 0 && <span aria-hidden="true">{unread}</span>}
+      </button>
+      <button className="aq-btn aq-primary aq-topbar-new" type="button" onClick={onNew}><Ico n="plus" size={18}/>Agendar</button>
+    </div>
+  </header>
+);
+
+const MobileNav = ({ active, navigate, onNew, onMore }) => {
+  const shortcuts = [
+    { id: "dash", label: "Hoje", icon: "sun", action: () => navigate("dash") },
+    { id: "agenda", label: "Agenda", icon: "calendar", action: () => navigate("agenda") },
+    { id: "new", label: "Novo", icon: "plus", action: onNew },
+    { id: "clients", label: "Clientes", icon: "clients", action: () => navigate("clients") },
+    { id: "more", label: "Mais", icon: "more", action: onMore },
+  ];
+  const isMore = !["dash", "agenda", "clients"].includes(active);
+  return (
+    <nav className="aq-mobile-nav" aria-label="Navegação rápida">
+      {shortcuts.map(({ id, label, icon, action }) => (
+        <button type="button" key={id} className={id === "new" ? "aq-mobile-new" : undefined}
+          aria-current={id === active || (id === "more" && isMore) ? "page" : undefined}
+          aria-haspopup={id === "new" || id === "more" ? "dialog" : undefined}
+          aria-label={id === "new" ? "Novo agendamento" : undefined} onClick={action}>
+          <Ico n={icon} size={21}/><span>{label}</span>
+        </button>
+      ))}
+    </nav>
+  );
+};
+
+const moneyBRL = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+
+const slotStatus = slot => ({
+  realizado: ["Realizado", A.green],
+  presenca_confirmada: ["Presença registrada", A.green],
+  confirmado: ["Confirmado", A.cyan],
+  aguardando_sinal: ["Aguardando sinal", A.amber],
+  aguardando: ["Aguardando", A.amber],
+  intervalo: ["Intervalo", A.textSec],
+  risco: ["Risco de falta", A.red],
+  faltou: ["Faltou", A.red],
+  cancelado: ["Cancelado", A.textSec],
+  vago: ["Disponível", A.cyan],
+})[slot.status] ?? ["Status indisponível", A.textSec];
+
+const SlotStatus = ({ slot, signal }) => {
+  const [label, color] = signal ? ["Sinal ativo", A.purple] : slotStatus(slot);
+  return <span className="aq-status" style={{ "--status": color }}>{label}</span>;
+};
+
+const SlotInfo = ({ slot }) => (
+  <span className="aq-slot-info">
+    <strong>{slot.nome === "—" ? slotStatus(slot)[0] : slot.nome}</strong>
+    <small>{slot.servico}{slot.duracao ? ` · ${slot.duracao} min` : ""}</small>
+    {slot.obs && <small>Obs. {slot.obs}</small>}
+  </span>
+);
+
+const AgendaDia = ({ agenda, navigate }) => (
+  <section className="aq-panel" aria-labelledby="aq-today-agenda">
+    <header className="aq-section-head">
+      <h2 id="aq-today-agenda">Agenda de hoje</h2>
+    </header>
+    {agenda.map(slot => (
+      <button type="button" key={slot.id} className="aq-preview-row" onClick={() => navigate("agenda", slot.id)}>
+        <span className="aq-slot-time">{slot.hora}</span>
+        <SlotInfo slot={slot}/>
+        <SlotStatus slot={slot}/>
+      </button>
+    ))}
+    {!agenda.length && <p className="aq-empty">Nenhum horário registrado hoje.</p>}
+  </section>
+);
 
 // ─── CLIENTES EM RISCO ────────────────────────────────────────────────────
 const ClientesRisco = () => {
@@ -1916,32 +1446,45 @@ const RetencaoChart = () => {
 // ─── SCORE DISTRIB ────────────────────────────────────────────────────────
 const ScoreDistrib = () => {
   const loaded = useLoader(1100);
-  const dist = [0,0,0,0,0,0,0,0,0,0,0];
-  DB.clientes.forEach(c=>{ dist[c.score]=(dist[c.score]||0)+1; });
-  const max = Math.max(...dist);
+  const titleId = useId();
+  const dist = Array.from({ length: 11 }, () => 0);
+  DB.clientes.forEach(c => {
+    const score = Number(c.score);
+    if (Number.isFinite(score)) dist[Math.max(0, Math.min(10, Math.round(score)))] += 1;
+  });
+  const total = dist.reduce((sum, count) => sum + count, 0);
+  const max = Math.max(...dist, 1);
   return (
-    <Card>
-      <SectionHead title="Distribuição de Score" sub="Motor comportamental v2"/>
-      {!loaded?<Skeleton h={60}/>:(
-        <div style={{animation:`fadeUp ${M.base}`,display:"flex",alignItems:"flex-end",gap:4,height:60}}>
-          {dist.map((v,i)=>{
-            const pr=BE.prioridade(i);
-            return (
-              <div key={i} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:3}}>
-                <div style={{
-                  width:"100%",background:v>0?`${pr.color}30`:"transparent",
-                  borderRadius:`${R.sm}px ${R.sm}px 0 0`,
-                  height:v>0?Math.max(6,(v/max)*44):0,
-                  border:v>0?`1px solid ${pr.color}40`:"none",
-                  transition:`height 500ms ${M.curve} ${i*40}ms`,
-                }}/>
-                <span style={{color:A.textMuted,fontSize:7,fontFamily:SHARED.fontMono}}>{i}</span>
-              </div>
-            );
-          })}
+    <ShadcnCard size="sm" className="aq-score-card" style={{ alignSelf: "start" }} aria-labelledby={titleId}>
+      <ShadcnCardHeader className="aq-score-header">
+        <div className="aq-shadcn-card-heading">
+          <ShadcnCardTitle id={titleId}>Distribuição de Score</ShadcnCardTitle>
+          <ShadcnCardDescription>Motor comportamental v2 · {total} {total === 1 ? "cliente" : "clientes"}</ShadcnCardDescription>
         </div>
-      )}
-    </Card>
+      </ShadcnCardHeader>
+      <ShadcnCardContent className="aq-score-content">
+        {!loaded ? <Skeleton h={104}/> : (
+          <div className="aq-score-chart" style={{ animation: `fadeUp ${M.base}` }}>
+            <div className="aq-score-plot" role="list" aria-label="Distribuição de clientes por score">
+              {dist.map((count, score) => {
+                const priority = BE.prioridade(score);
+                const barScale = count ? Math.max(4, (count / max) * 74) / 74 : 0;
+                return (
+                  <div key={score} className="aq-score-bin" role="listitem" aria-label={`Score ${score}: ${count} ${count === 1 ? "cliente" : "clientes"}`}>
+                    {count > 0 && <span className="aq-score-value" style={{ fontFamily: SHARED.fontMono }} aria-hidden="true">{count}</span>}
+                    <span className="aq-score-bar-area" aria-hidden="true">
+                      {count > 0 && <span className="aq-score-bar" style={{ "--aq-score-scale": barScale, "--aq-score-color": priority.color }}/>}
+                    </span>
+                    <span className="aq-score-tick" style={{ fontFamily: SHARED.fontMono }} aria-hidden="true">{score}</span>
+                  </div>
+                );
+              })}
+            </div>
+            {total === 0 && <p className="aq-score-empty">Nenhum cliente cadastrado.</p>}
+          </div>
+        )}
+      </ShadcnCardContent>
+    </ShadcnCard>
   );
 };
 
@@ -1981,32 +1524,50 @@ function serieDemoMetricas(dias = 30) {
       taxaComparecimento: (atend+faltas)?Math.round(atend/(atend+faltas)*100):0, taxaNoShow:(atend+faltas)?Math.round(faltas/(atend+faltas)*100):0 } };
 }
 
-// gráfico de linha em SVG (área + linha + grid), responsivo via viewBox
-const LineChartSVG = ({ serie, color=A.cyan, height=150, fmt=(v)=>v }) => {
-  const w = 560, h = height, padL = 8, padR = 8, padT = 12, padB = 22;
+// Gráfico de faturamento em SVG, com escala que acompanha a largura do card.
+const LineChartSVG = ({ serie, color=A.cyan, height=180, fmt=(v)=>v }) => {
+  const chartId = useId().replace(/:/g, "");
+  const hostRef = useRef(null);
+  const [hostWidth, setHostWidth] = useState(560);
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const measure = () => setHostWidth(Math.max(260, Math.round(host.getBoundingClientRect().width)));
+    measure();
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(measure);
+      observer.observe(host);
+      return () => observer.disconnect();
+    }
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+  const w = hostWidth, h = height, padL = 54, padR = 28, padT = 14, padB = 24;
   const vals = serie.map(d=>d.faturamento);
   const max = Math.max(...vals, 1), min = 0, range = max - min || 1;
   const innerW = w - padL - padR, innerH = h - padT - padB;
   const x = (i) => padL + (serie.length<=1?0:(i/(serie.length-1))*innerW);
   const y = (v) => padT + innerH - ((v-min)/range)*innerH;
   const pts = serie.map((d,i)=>`${x(i)},${y(d.faturamento)}`).join(" ");
-  const gid = "lc_"+color.replace(/\W/g,"");
+  const gid = `aq_revenue_${chartId}`;
   const step = Math.max(1, Math.floor(serie.length/7));
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} style={{display:"block",overflow:"visible"}}>
+    <div ref={hostRef} className="aq-metrics-svg-host">
+    <svg role="img" aria-label="Faturamento diário no período selecionado" viewBox={`0 0 ${w} ${h}`} width="100%" height="100%" style={{display:"block",overflow:"visible"}}>
       <defs><linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stopColor={color} stopOpacity="0.24"/><stop offset="100%" stopColor={color} stopOpacity="0"/>
       </linearGradient></defs>
       {[0,0.5,1].map((g,i)=>(<g key={i}>
         <line x1={padL} x2={w-padR} y1={padT+innerH*g} y2={padT+innerH*g} stroke={A.border} strokeWidth="1"/>
-        <text x={padL} y={padT+innerH*g-3} fill={A.textMuted} fontSize="8" fontFamily={SHARED.fontMono}>{fmt(Math.round(max*(1-g)))}</text>
+        <text x={padL-8} y={padT+innerH*g-3} fill={A.textSec} fontSize="10" fontFamily={SHARED.fontAdmin} fontVariant="tabular-nums" textAnchor="end">{fmt(Math.round(max*(1-g)))}</text>
       </g>))}
       <polygon points={`${x(0)},${padT+innerH} ${pts} ${x(serie.length-1)},${padT+innerH}`} fill={`url(#${gid})`}/>
       <polyline points={pts} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
       {serie.map((d,i)=> i%step===0 ? (
-        <text key={i} x={x(i)} y={h-6} fill={A.textMuted} fontSize="8" fontFamily={SHARED.fontMono} textAnchor="middle">{d.dataBR}</text>
+        <text key={i} x={x(i)} y={h-6} fill={A.textSec} fontSize="10" fontFamily={SHARED.fontAdmin} fontVariant="tabular-nums" textAnchor="middle">{d.dataBR}</text>
       ) : null)}
     </svg>
+    </div>
   );
 };
 
@@ -2032,48 +1593,107 @@ const MetricasReais = () => {
     return () => { vivo = false; };
   }, [dias, adminKey]);
 
-  if (loading || !dados) return <Card><SectionHead title="Métricas do negócio" sub="Carregando…"/><Skeleton h={150}/></Card>;
+  if (loading || !dados) return (
+    <ShadcnCard size="sm" className="aq-metrics-card aq-metrics-loading" role="status" aria-live="polite">
+      <ShadcnCardHeader>
+        <div className="aq-shadcn-card-heading"><ShadcnCardTitle>Métricas do negócio</ShadcnCardTitle><ShadcnCardDescription>Carregando indicadores…</ShadcnCardDescription></div>
+      </ShadcnCardHeader>
+      <ShadcnCardContent><Skeleton h={170}/></ShadcnCardContent>
+    </ShadcnCard>
+  );
   const { serie, receitaServico, dre, funil } = dados;
   const maxServ = Math.max(...receitaServico.map(s=>s.receita), 1);
   const brl = (v)=>"R$ "+Number(v||0).toLocaleString("pt-BR");
 
   return (
-    <div style={{display:"flex",flexDirection:"column",gap:S.md}}>
-      <Card>
-        <SectionHead title="Faturamento por dia" sub={`Últimos ${dias} dias · ${real?"dados reais":"demonstração"}`}
-          action={
-            <div style={{display:"flex",gap:4}}>
-              {[7,30,90].map(d=>(
-                <button key={d} onClick={()=>setDias(d)} style={{
-                  background:dias===d?`${A.cyan}1A`:A.bg3, color:dias===d?A.cyan:A.textSec,
-                  border:`1px solid ${dias===d?A.cyan+"40":A.border}`, borderRadius:R.sm,
-                  padding:"3px 8px", fontSize:10, fontFamily:SHARED.fontMono, cursor:"pointer" }}>{d}d</button>
-              ))}
+    <div className="aq-metrics-layout">
+      <div className="aq-metrics-pair">
+        <ShadcnCard size="sm" className="aq-metrics-card aq-metrics-revenue">
+          <ShadcnCardHeader className="aq-metrics-card-header">
+            <div className="aq-shadcn-card-heading">
+              <ShadcnCardTitle>Faturamento por dia</ShadcnCardTitle>
+              <ShadcnCardDescription>Últimos {dias} dias · {real?"dados reais":"demonstração"}</ShadcnCardDescription>
             </div>
-          }/>
-        <LineChartSVG serie={serie} color={A.cyan} fmt={(v)=>v>=1000?(v/1000).toFixed(1)+"k":v}/>
-      </Card>
+            <ShadcnCardAction>
+              <div className="aq-metrics-range" role="group" aria-label="Período de faturamento">
+                {[7,30,90].map(d=>(
+                  <button type="button" key={d} onClick={()=>setDias(d)} aria-pressed={dias===d}
+                    aria-label={`Últimos ${d} dias`}>
+                    {d}d
+                  </button>
+                ))}
+              </div>
+            </ShadcnCardAction>
+          </ShadcnCardHeader>
+          <ShadcnCardContent className="aq-metrics-chart">
+            <LineChartSVG serie={serie} color={A.cyan} fmt={(v)=>v>=1000?(v/1000).toFixed(1)+"k":v}/>
+          </ShadcnCardContent>
+        </ShadcnCard>
 
-      <div style={{display:"flex",gap:S.md,flexWrap:"wrap"}}>
-        <Card style={{flex:"1 1 280px"}}>
-          <SectionHead title="Receita por serviço" sub="Período selecionado"/>
-          <div style={{display:"flex",flexDirection:"column",gap:S.sm}}>
+        <ShadcnCard size="sm" className="aq-metrics-card aq-metrics-funnel">
+          <ShadcnCardHeader>
+            <div className="aq-shadcn-card-heading">
+              <ShadcnCardTitle>Funil de comparecimento</ShadcnCardTitle>
+              <ShadcnCardDescription>Últimos {dias} dias · presença e no-show</ShadcnCardDescription>
+            </div>
+          </ShadcnCardHeader>
+          <ShadcnCardContent className="aq-metrics-funnel-content">
+            <div className="aq-metrics-funnel-rates">
+              <Donut pct={funil.taxaComparecimento} color={A.green} size={58} label="Comparecimento" labelClassName="aq-metrics-donut-label"/>
+              <Donut pct={funil.taxaNoShow} color={A.red} size={58} label="No-show" labelClassName="aq-metrics-donut-label"/>
+            </div>
+            <div className="aq-metrics-funnel-bars" role="group" aria-label="Agendamentos por status">
+              {[
+                {l:"Agendados",v:funil.agendados,c:A.cyan},
+                {l:"Compareceram",v:funil.comparecimentos,c:A.green},
+                {l:"Faltaram",v:funil.faltas,c:A.amber},
+                {l:"Cancelaram",v:funil.cancelamentos,c:A.red},
+              ].map((r,i)=>{
+                const pct = funil.agendados?Math.round(r.v/funil.agendados*100):0;
+                return (
+                  <div className="aq-metrics-funnel-row" key={i}>
+                    <span className="aq-metrics-funnel-label">{r.l}</span>
+                    <div className="aq-metrics-bar-track" aria-hidden="true"><div className="aq-metrics-bar-fill" style={{width:`${pct}%`,backgroundColor:r.c}}/></div>
+                    <span className="aq-metrics-funnel-value" style={{color:r.c}}>{r.v}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </ShadcnCardContent>
+        </ShadcnCard>
+      </div>
+
+      <div className="aq-metrics-supporting">
+        <ShadcnCard size="sm" className="aq-metrics-card aq-metrics-services">
+          <ShadcnCardHeader>
+            <div className="aq-shadcn-card-heading">
+              <ShadcnCardTitle>Receita por serviço</ShadcnCardTitle>
+              <ShadcnCardDescription>Período selecionado</ShadcnCardDescription>
+            </div>
+          </ShadcnCardHeader>
+          <ShadcnCardContent className="aq-metrics-service-list">
             {receitaServico.slice(0,6).map((s,i)=>{
               const cor = [A.cyan,A.green,A.purple,A.blue,A.amber,A.red][i%6];
+              const pct = Math.round(s.receita/maxServ*100);
               return (
-                <div key={i} style={{display:"flex",alignItems:"center",gap:8}}>
-                  <span style={{color:A.textSec,fontSize:10,width:96,flexShrink:0,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{s.servico}</span>
-                  <div style={{flex:1}}><MiniBar pct={Math.round(s.receita/maxServ*100)} color={cor} delay={`${i*80}ms`}/></div>
-                  <span style={{color:cor,fontSize:10,fontFamily:SHARED.fontMono,width:64,textAlign:"right"}}>{brl(s.receita)}</span>
+                <div className="aq-metrics-service-row" key={i}>
+                  <span className="aq-metrics-service-name" title={s.servico}>{s.servico}</span>
+                  <div className="aq-metrics-bar-track" aria-hidden="true"><div className="aq-metrics-bar-fill" style={{width:`${pct}%`,backgroundColor:cor}}/></div>
+                  <span className="aq-metrics-service-value" style={{color:cor}}>{brl(s.receita)}</span>
                 </div>
               );
             })}
-          </div>
-        </Card>
+          </ShadcnCardContent>
+        </ShadcnCard>
 
-        <Card style={{flex:"1 1 240px"}}>
-          <SectionHead title="DRE do período" sub="Resultado simplificado"/>
-          <div style={{display:"flex",flexDirection:"column",gap:S.sm}}>
+        <ShadcnCard size="sm" className="aq-metrics-card aq-metrics-dre">
+          <ShadcnCardHeader>
+            <div className="aq-shadcn-card-heading">
+              <ShadcnCardTitle>DRE do período</ShadcnCardTitle>
+              <ShadcnCardDescription>Resultado simplificado</ShadcnCardDescription>
+            </div>
+          </ShadcnCardHeader>
+          <ShadcnCardContent className="aq-metrics-dre-list">
             {[
               {l:"Receita de serviços",v:brl(dre.receita),c:A.green},
               {l:"Entradas (financeiro)",v:brl(dre.entradasFinanceiro),c:A.cyan},
@@ -2082,37 +1702,14 @@ const MetricasReais = () => {
               {l:"Ticket médio",v:brl(dre.ticketMedio),c:A.purple},
               {l:"Atendimentos",v:String(dre.atendimentos),c:A.textPri},
             ].map((r,i)=>(
-              <div key={i} style={{display:"flex",justifyContent:"space-between",alignItems:"center",
-                paddingBottom:S.sm,borderBottom:i<5?`1px solid ${A.border}`:"none"}}>
-                <span style={{color:A.textSec,fontSize:11}}>{r.l}</span>
-                <span style={{color:r.c,fontSize:12,fontWeight:700,fontFamily:SHARED.fontMono}}>{r.v}</span>
+              <div className="aq-metrics-dre-row" key={i}>
+                <span>{r.l}</span>
+                <span className="aq-metrics-dre-value" style={{color:r.c}}>{r.v}</span>
               </div>
             ))}
-          </div>
-        </Card>
+          </ShadcnCardContent>
+        </ShadcnCard>
       </div>
-
-      <Card>
-        <SectionHead title="Funil de comparecimento" sub="Observabilidade de negócio"/>
-        <div style={{display:"flex",gap:S.md,alignItems:"center",flexWrap:"wrap"}}>
-          <Donut pct={funil.taxaComparecimento} color={A.green} label="Comparecimento"/>
-          <Donut pct={funil.taxaNoShow} color={A.red} label="No-show"/>
-          <div style={{flex:1,minWidth:180,display:"flex",flexDirection:"column",gap:S.xs}}>
-            {[
-              {l:"Agendados",v:funil.agendados,c:A.cyan},
-              {l:"Compareceram",v:funil.comparecimentos,c:A.green},
-              {l:"Faltaram",v:funil.faltas,c:A.amber},
-              {l:"Cancelaram",v:funil.cancelamentos,c:A.red},
-            ].map((r,i)=>(
-              <div key={i} style={{display:"flex",alignItems:"center",gap:8}}>
-                <span style={{color:A.textSec,fontSize:10,width:96}}>{r.l}</span>
-                <div style={{flex:1}}><MiniBar pct={funil.agendados?Math.round(r.v/funil.agendados*100):0} color={r.c} delay={`${i*80}ms`}/></div>
-                <span style={{color:r.c,fontSize:10,fontFamily:SHARED.fontMono,width:34,textAlign:"right"}}>{r.v}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </Card>
     </div>
   );
 };
@@ -2254,25 +1851,92 @@ const FinanceiroPage = () => {
 };
 
 // ─── AGENDA PAGE ──────────────────────────────────────────────────────────
-const AgendaPage = () => {
+const NewAppointment = ({ onClose, time }) => {
   const toast = useToast();
-  const [view, setView] = useState("dia");
-  const [agendaState, setAgendaState] = useState(DB.agenda);
-  const [sinaisAtivos, setSinaisAtivos] = useState({});
-
-  const cfg = {
-    realizado: {color:A.green,label:"Realizado"},
-    presenca_confirmada:{color:A.green,label:"Presença"}, // C3: antes caía em "Vago" (cinza)
-    confirmado:{color:A.cyan,label:"Confirmado"},
-    aguardando_sinal:{color:A.amber,label:"Aguardando sinal"},
-    aguardando:{color:A.amber,label:"Aguardando"},
-    intervalo: {color:A.textMuted,label:"Intervalo"},
-    risco:     {color:A.red,label:"Risco"},
-    faltou:    {color:A.red,label:"Faltou"}, // A4: no-show registrado pelo dono
-    cancelado: {color:A.textMuted,label:"Cancelado"},
-    vago:      {color:A.bg4,label:"Vago"},
+  const conf = useStore(configStore) || DEFAULT_CONFIG;
+  const [error, setError] = useState("");
+  const [novoEnviando, setNovoEnviando] = useState(false);
+  const [novoForm, setNovoForm] = useState({ nome:"", telefone:"", servId:"", barbeiro:"", data:"", hora:time || "" });
+  const setNF = (patch) => setNovoForm(f => ({ ...f, ...patch }));
+  const handleNovoSubmit = async () => {
+    if (novoEnviando) return;
+    setError("");
+    const sv = (conf.servicos||[]).find(s=>String(s.id)===String(novoForm.servId));
+    if (!novoForm.nome.trim() || !novoForm.telefone.trim() || !sv || !novoForm.data || !novoForm.hora) {
+      setError("Preencha nome, telefone, serviço, data e horário."); return;
+    }
+    if (!ENV.hasBackend) { setError("O agendamento só pode ser salvo com o painel conectado."); return; }
+    setNovoEnviando(true);
+    try {
+      const r = await api.agendarManual(adminKeyStore.get(), {
+        nome: novoForm.nome.trim(), telefone: novoForm.telefone.trim(),
+        data: novoForm.data, horario: novoForm.hora,
+        servico: { id: sv.id, nome: sv.nome, duracao: sv.duracao, preco: sv.preco },
+        barbeiro: novoForm.barbeiro || "",
+      });
+      if (r && (r.success || r.id)) {
+        toast(`Agendamento criado: ${novoForm.nome.trim()} · ${novoForm.data} ${novoForm.hora} ✓ (recarregue p/ ver na agenda)`, A.green, "check");
+        onClose();
+      } else setError(r?.error || "Não foi possível criar o agendamento.");
+    } catch(e){ setError("Falha de rede. Confira a conexão e tente novamente."); }
+    setNovoEnviando(false);
   };
-  const diasSemana = ["Seg","Ter","Qua","Qui","Sex","Sáb"];
+
+  return (
+    <AdminDialog title="Novo agendamento" variant="aq-form-dialog" onClose={onClose} busy={novoEnviando}>
+      <form className="aq-booking-form" onSubmit={event => { event.preventDefault(); void handleNovoSubmit(); }}>
+        <div className="aq-dialog-body">
+          <p className="aq-form-note">{ENV.hasBackend ? "Agendamento manual, sem cobrança de sinal." : "Em modo demonstração, o formulário pode ser preenchido para teste."}</p>
+          <div className="aq-form-grid">
+            <label>Nome do cliente<input className="aq-input" name="nome" autoComplete="name" required value={novoForm.nome} onChange={event => setNF({ nome: event.target.value })}/></label>
+            <label>Telefone / WhatsApp<input className="aq-input" type="tel" name="telefone" autoComplete="tel" required value={novoForm.telefone} onChange={event => setNF({ telefone: event.target.value })}/></label>
+            <label>Serviço<select className="aq-input" required value={novoForm.servId} onChange={event => setNF({ servId: event.target.value })}>
+              <option value="">Selecione um serviço</option>
+              {(conf.servicos || []).filter(item => item.ativo !== false).map(item => <option key={item.id} value={item.id}>{item.nome} · {item.duracao} min · {moneyBRL.format(item.preco)}</option>)}
+            </select></label>
+            <label>Barbeiro (opcional)<select className="aq-input" value={novoForm.barbeiro} onChange={event => setNF({ barbeiro: event.target.value })}>
+              <option value="">Qualquer profissional</option>
+              {(conf.barbeiros || []).filter(item => item.ativo !== false).map(item => <option key={item.id} value={item.nome}>{item.nome}</option>)}
+            </select></label>
+            <label>Data<input className="aq-input" type="date" required value={novoForm.data} onChange={event => setNF({ data: event.target.value })}/></label>
+            <label>Horário<input className="aq-input" type="time" required value={novoForm.hora} onChange={event => setNF({ hora: event.target.value })}/></label>
+          </div>
+        </div>
+        <div className="aq-dialog-footer">
+          {error && <p role="alert" className="aq-form-error">{error}</p>}
+          <div>
+            <button className="aq-btn" type="button" onClick={onClose} disabled={novoEnviando}>Cancelar</button>
+            <button className="aq-btn aq-primary" type="submit" disabled={novoEnviando}>{novoEnviando ? "Agendando…" : "Criar agendamento"}</button>
+          </div>
+        </div>
+      </form>
+    </AdminDialog>
+  );
+};
+
+const AgendaPage = ({ agendaState, setAgendaState, onNew, focusSlot, navigate }) => {
+  const toast = useToast();
+  const now = useLiveTime();
+  const { mode } = useLive();
+  const [view, setView] = useState("dia");
+  const [day, setDay] = useState(() => (now.getDay() + 6) % 7);
+  const [sinaisAtivos, setSinaisAtivos] = useState({});
+  const [selectedSlot, setSelectedSlot] = useState(null);
+  const [pending, setPending] = useState(null);
+  const rowRefs = useRef(new Map());
+  const viewingSlot = agendaState.find(slot => slot.id === selectedSlot);
+  const todayIndex = (now.getDay() + 6) % 7;
+
+  useEffect(() => {
+    if (!focusSlot) return;
+    setView("dia");
+    const frame = requestAnimationFrame(() => {
+      const row = rowRefs.current.get(focusSlot.id);
+      row?.scrollIntoView({ block: "center" });
+      row?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusSlot]);
 
   // F.6: botões reais (guardados por hasBackend — em demo, comportamento antigo).
   const handleReagendar = async (s) => {
@@ -2289,7 +1953,7 @@ const AgendaPage = () => {
     if (!ENV.hasBackend) { setAgendaState(prev=>prev.map(x=>x.id===s.id?{...x,status:"cancelado"}:x)); toast(`${s.nome} — horário ${s.hora} cancelado (demo).`, A.amber, "warning"); return; }
     if (typeof window!=="undefined" && !window.confirm(`Cancelar o horário ${s.hora} de ${s.nome}?`)) return;
     try {
-      const r = await api.cancelar(s.id);
+      const r = await api.cancelar(s.id, DB.clientes.find(client => client.id === s.clienteId)?.telefone);
       if (r && r.success) { setAgendaState(prev=>prev.map(x=>x.id===s.id?{...x,status:"cancelado"}:x)); toast(`${s.nome} — ${s.hora} cancelado ✓ Fila notificada.`, A.amber, "warning"); }
       else toast((r&&r.error)||"Não foi possível cancelar", A.amber, "warning");
     } catch(e){ toast("Falha de rede ao cancelar", A.red, "warning"); }
@@ -2334,211 +1998,110 @@ const AgendaPage = () => {
     } catch(e){ toast("Falha de rede ao registrar falta", A.red, "warning"); }
   };
 
-  // v5: criação manual de agendamento ("Novo")
-  const conf = useStore(configStore) || DEFAULT_CONFIG;
-  const [novoOpen, setNovoOpen] = useState(false);
-  const [novoEnviando, setNovoEnviando] = useState(false);
-  const [novoForm, setNovoForm] = useState({ nome:"", telefone:"", servId:"", barbeiro:"", data:"", hora:"" });
-  const setNF = (patch) => setNovoForm(f => ({ ...f, ...patch }));
-  const handleNovoSubmit = async () => {
-    const sv = (conf.servicos||[]).find(s=>String(s.id)===String(novoForm.servId));
-    if (!novoForm.nome.trim() || !novoForm.telefone.trim() || !sv || !novoForm.data || !novoForm.hora) {
-      toast("Preencha nome, telefone, serviço, data e horário", A.amber, "warning"); return;
-    }
-    if (!ENV.hasBackend) { toast("Conecte o backend (VITE_GAS_URL) para criar agendamentos", A.amber, "warning"); return; }
-    setNovoEnviando(true);
+  const perform = async (handler, slot) => {
+    if (pending !== null) return;
+    setSelectedSlot(null);
+    setPending(slot.id);
     try {
-      const r = await api.agendarManual(adminKeyStore.get(), {
-        nome: novoForm.nome.trim(), telefone: novoForm.telefone.trim(),
-        data: novoForm.data, horario: novoForm.hora,
-        servico: { id: sv.id, nome: sv.nome, duracao: sv.duracao, preco: sv.preco },
-        barbeiro: novoForm.barbeiro || "",
-      });
-      if (r && (r.success || r.id)) {
-        toast(`Agendamento criado: ${novoForm.nome.trim()} · ${novoForm.data} ${novoForm.hora} ✓ (recarregue p/ ver na agenda)`, A.green, "check");
-        setNovoOpen(false); setNovoForm({ nome:"", telefone:"", servId:"", barbeiro:"", data:"", hora:"" });
-      } else toast((r&&r.error)||"Não foi possível criar o agendamento", A.amber, "warning");
-    } catch(e){ toast("Falha de rede ao criar agendamento", A.red, "warning"); }
-    setNovoEnviando(false);
+      await handler(slot);
+    } finally {
+      setPending(null);
+    }
   };
 
+  const canMarkAttendance = slot => !["realizado", "presenca_confirmada", "faltou", "intervalo", "vago", "cancelado"].includes(slot.status);
+  const showActions = slot => slot.nome !== "—" && slot.status !== "cancelado";
+  const week = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
+  const weekSlots = day === todayIndex ? agendaState : mode === "demo" ? agendaState.slice(0, day + 2) : [];
+  const freeSlots = agendaState.filter(slot => ["vago", "cancelado"].includes(slot.status));
+
   return (
-    <div className="aq-row-stack" style={{display:"flex",gap:S.md}}>
-      <div style={{flex:1}}>
-        <Card pad={false}>
-          <div style={{padding:`${S.md}px ${S.xl}px`,borderBottom:`1px solid ${A.border}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-            <div>
-              <div style={{color:A.textPri,fontWeight:700,fontSize:13}}>Agenda</div>
-              <div style={{color:A.textMuted,fontSize:9.5}}>
-                {agendaState.length} horários · {agendaState.filter(x=>["confirmado","realizado"].includes(x.status)).length} confirmados · {agendaState.filter(x=>x.status==="risco").length} risco
-              </div>
+    <div className="aq-page">
+      <div className="aq-page-head">
+        <div><h1>Agenda</h1><p>{formatDateBR(now)} · {agendaState.length} horários</p></div>
+        <button type="button" className="aq-btn aq-primary" onClick={onNew}><Ico n="plus" size={18}/>Novo</button>
+      </div>
+      <div className="aq-agenda-layout">
+        <section className="aq-panel" aria-labelledby="aq-agenda-title">
+          <header className="aq-section-head">
+            <h2 id="aq-agenda-title">{view === "dia" ? "Horários do dia" : "Horários da semana"}</h2>
+            <div className="aq-segments" aria-label="Período">
+              <button className="aq-btn" type="button" aria-pressed={view === "dia"} onClick={() => setView("dia")}>Dia</button>
+              <button className="aq-btn" type="button" aria-pressed={view === "semana"} onClick={() => setView("semana")}>Semana</button>
             </div>
-            <div style={{display:"flex",gap:4}}>
-              {["dia","semana"].map(v=>(
-                <Btn key={v} variant={view===v?"primary":"secondary"} size="sm" onClick={()=>setView(v)}>
-                  {v.charAt(0).toUpperCase()+v.slice(1)}
-                </Btn>
-              ))}
-              <Btn variant="secondary" size="sm" onClick={()=>setNovoOpen(true)}><Ico n="plus" size={11} color={A.textSec}/>Novo</Btn>
-            </div>
-          </div>
-          {view==="dia"&&(
-            <div style={{padding:`${S.sm}px ${S.md}px`}}>
-              {agendaState.map((s,i)=>{
-                const st=cfg[s.status]||cfg.vago;
-                const isRisco=s.status==="risco";
-                const isCancelado=s.status==="cancelado";
-                const sinalAtivo=sinaisAtivos[s.id];
-                const cliente=s.clienteId?DB.clientes.find(c=>c.id===s.clienteId):null;
-                return (
-                  <div key={i} style={{
-                    display:"flex",alignItems:"center",gap:12,padding:"12px 10px",
-                    borderBottom:i<agendaState.length-1?`1px solid ${A.border}`:"none",
-                    background:isRisco?`${A.red}07`:isCancelado?`${A.textMuted}05`:"transparent",
-                    borderRadius:R.md,
-                    opacity:isCancelado?0.5:1,
-                    transition:`all ${M.base}`,
-                  }}>
-                    <div style={{color:A.textMuted,fontSize:11,fontFamily:SHARED.fontMono,width:40,flexShrink:0}}>{s.hora}</div>
-                    <div style={{width:3,height:36,borderRadius:2,background:st.color,flexShrink:0,
-                      boxShadow:isRisco?`0 0 8px ${A.red}66`:sinalAtivo?`0 0 8px ${A.purple}66`:"none"}}/>
-                    <Avatar nome={s.nome==="—"?"  ":s.nome} size={32} color={st.color}/>
-                    <div style={{flex:1,minWidth:0}}>
-                      <div style={{color:s.nome==="—"?A.textMuted:A.textPri,fontSize:12,fontWeight:600}}>{s.nome}</div>
-                      <div style={{color:A.textSec,fontSize:10}}>{s.servico} · {s.duracao}min</div>
-                      {s.obs&&<div style={{color:A.textMuted,fontSize:9.5,fontStyle:"italic",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>Obs: {s.obs}</div>}
-                    </div>
-                    <div style={{display:"flex",alignItems:"center",gap:8}}>
-                      {cliente&&<ScoreDot score={cliente.score}/>}
-                      {s.valor>0&&<span style={{color:A.green,fontSize:11,fontFamily:SHARED.fontMono}}>R$ {s.valor}</span>}
-                      <Badge color={sinalAtivo?A.purple:st.color}>{sinalAtivo?"Sinal ativo":st.label}</Badge>
-                    </div>
-                    {!isCancelado&&s.nome!=="—"&&(
-                      <div style={{display:"flex",gap:5}}>
-                        <Btn variant="secondary" size="sm" onClick={()=>handleReagendar(s)}>Reagendar</Btn>
-                        {isRisco&&(
-                          <Btn variant={sinalAtivo?"ghost":"amber"} size="sm" onClick={()=>!sinalAtivo&&handleSinal(s,cliente)}>
-                            <Ico n="phone" size={10} color={sinalAtivo?A.textMuted:A.amber}/>
-                            {sinalAtivo?"Enviado":"Sinal"}
-                          </Btn>
-                        )}
-                        {s.sinalStatus==="pago"&&(
-                          <Btn variant="amber" size="sm" onClick={()=>handleEstornar(s)}>Estornar</Btn>
-                        )}
-                        {s.status!=="realizado"&&s.status!=="presenca_confirmada"&&s.status!=="faltou"&&(
-                          <>
-                            <Btn variant="secondary" size="sm" onClick={()=>handlePresenca(s)}><Ico n="check" size={10} color={A.green}/>Presença</Btn>
-                            <Btn variant="ghost" size="sm" onClick={()=>handleFalta(s)}>Faltou</Btn>
-                          </>
-                        )}
-                        <Btn variant="danger" size="sm" onClick={()=>handleCancelar(s)}>Cancelar</Btn>
-                      </div>
-                    )}
+          </header>
+          {view === "dia" ? <>
+            {agendaState.map(slot => {
+              const client = DB.clientes.find(item => item.id === slot.clienteId);
+              return (
+                <article className="aq-agenda-row" tabIndex={-1} key={slot.id} data-highlight={focusSlot?.id === slot.id}
+                  ref={node => { if (node) rowRefs.current.set(slot.id, node); else rowRefs.current.delete(slot.id); }}>
+                  <span className="aq-slot-time">{slot.hora}</span>
+                  <SlotInfo slot={slot}/>
+                  <div className="aq-slot-meta"><SlotStatus slot={slot} signal={sinaisAtivos[slot.id]}/>
+                    {(slot.valor > 0 || client) && <small>{[slot.valor > 0 && moneyBRL.format(slot.valor), client && `Score ${client.score}`].filter(Boolean).join(" · ")}</small>}
                   </div>
-                );
-              })}
+                  {showActions(slot) && <div className="aq-slot-actions">
+                    {canMarkAttendance(slot) && <button className="aq-btn" type="button" disabled={pending !== null}
+                      aria-label={`Registrar presença de ${slot.nome}`} onClick={() => perform(handlePresenca, slot)}><Ico n="check" size={17}/>Presença</button>}
+                    <button className="aq-icon-btn" type="button" aria-label={`Ações de ${slot.nome}`} aria-haspopup="dialog" disabled={pending !== null}
+                      onClick={() => setSelectedSlot(slot.id)}><Ico n="more" size={21}/></button>
+                  </div>}
+                </article>
+              );
+            })}
+            {!agendaState.length && <p className="aq-empty">Nenhum horário registrado hoje.</p>}
+          </> : <>
+            <div className="aq-week" aria-label="Dia da semana">
+              {week.map((label, index) => <button className="aq-btn" key={label} type="button" aria-pressed={index === day} onClick={() => setDay(index)}>{label}</button>)}
             </div>
-          )}
-          {view==="semana"&&(
-            <div style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:1,background:A.border}}>
-              {diasSemana.map((d,di)=>(
-                <div key={d} style={{background:A.bg2,padding:`${S.md}px ${S.sm}px`}}>
-                  <div style={{color:di===5?A.cyan:A.textMuted,fontSize:10,fontWeight:di===5?700:400,marginBottom:8,textAlign:"center"}}>{d}</div>
-                  {DB.agenda.slice(0,di+2).map((s,si)=>{
-                    const st=cfg[s.status]||cfg.vago;
-                    return (
-                      <div key={si} style={{background:`${st.color}12`,border:`1px solid ${st.color}25`,borderRadius:R.sm,padding:"4px 6px",marginBottom:3}}>
-                        <div style={{color:A.textPri,fontSize:9,fontWeight:600,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{s.nome==="—"?"–":s.nome}</div>
-                        <div style={{color:A.textMuted,fontSize:8}}>{s.hora}</div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
+            {mode === "demo" && day !== todayIndex && <p className="aq-empty">Horários de exemplo</p>}
+            {weekSlots.map(slot => day === todayIndex
+              ? <button key={slot.id} type="button" className="aq-preview-row" onClick={() => navigate("agenda", slot.id)}>
+                <span className="aq-slot-time">{slot.hora}</span><SlotInfo slot={slot}/><SlotStatus slot={slot}/>
+              </button>
+              : <div key={slot.id} className="aq-preview-row"><span className="aq-slot-time">{slot.hora}</span><SlotInfo slot={slot}/><SlotStatus slot={slot}/></div>)}
+            {!weekSlots.length && <p className="aq-empty">{day === todayIndex ? "Nenhum horário registrado hoje." : "O painel conectado carrega os horários do dia atual."}</p>}
+          </>}
+        </section>
+        <aside className="aq-agenda-side">
+          <section className="aq-panel">
+            <header className="aq-section-head"><h2>Horários vagos</h2></header>
+            {freeSlots.length ? freeSlots.map(slot => (
+              <div className="aq-aside-row" key={slot.id}><strong>{slot.hora}</strong><button className="aq-btn" type="button" onClick={() => onNew(slot.hora)}>Preencher</button></div>
+            )) : <p className="aq-empty">Nenhuma vaga na agenda de hoje.</p>}
+          </section>
+          <section className="aq-panel">
+            <header className="aq-section-head"><h2>Fila de espera</h2></header>
+            {mode === "demo" && DB.waitlist.slice(0, 3).map(item => (
+              <div className="aq-aside-row" key={item.id}><span><strong>{item.nome}</strong><small>{item.servico}</small></span>{item.ttl && <small>{item.ttl} min</small>}</div>
+            ))}
+            <div className="aq-aside-footer"><button className="aq-btn" type="button" onClick={() => navigate("waitlist")}>Abrir fila de espera</button></div>
+          </section>
+        </aside>
       </div>
-      <div style={{width:228,flexShrink:0,display:"flex",flexDirection:"column",gap:S.md}}>
-        <Card>
-          <SectionHead title="Waitlist" sub={`${DB.waitlist.length} aguardando`} action={<Badge color={A.purple} dot>Ativo</Badge>}/>
-          {DB.waitlist.slice(0,3).map((f,i)=>{
-            const nc=DB.clientes.find(c=>c.id===f.clienteId);
-            return (
-              <div key={i} style={{display:"flex",alignItems:"center",gap:8,padding:"8px 0",borderBottom:i<2?`1px solid ${A.border}`:"none"}}>
-                <div style={{color:A.textMuted,fontSize:9,fontWeight:700,width:12}}>{i+1}</div>
-                <div style={{flex:1}}>
-                  <div style={{color:A.textPri,fontSize:11,fontWeight:600}}>{f.nome}</div>
-                  <div style={{color:A.textSec,fontSize:9}}>{f.servico}</div>
-                </div>
-                {f.ttl&&<Badge color={A.amber}>{f.ttl}m</Badge>}
-              </div>
-            );
-          })}
-          <div style={{marginTop:10}}>
-            <Btn variant="purple" size="sm" style={{width:"100%",justifyContent:"center"}}
-              onClick={()=>toast("Waitlist notificada · WhatsApp disparado", A.purple, "spark")}>
-              <Ico n="spark" size={10} color={A.purple}/>Disparar para waitlist
-            </Btn>
-          </div>
-        </Card>
-        <Card>
-          <SectionHead title="Horários vagos" sub="Hoje"/>
-          {agendaState.filter(s=>s.status==="vago"||s.status==="cancelado").map((s,i)=>(
-            <div key={s.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 0",
-              borderBottom:i<2?`1px solid ${A.border}`:"none"}}>
-              <div>
-                <span style={{color:A.textMuted,fontSize:11,fontFamily:SHARED.fontMono}}>{s.hora}</span>
-                {s.status==="cancelado"&&<Badge color={A.textMuted} size="sm" style={{marginLeft:5}}>Liberado</Badge>}
-              </div>
-              <Btn variant="secondary" size="sm"
-                onClick={()=>toast(`${s.hora} — aguardando confirmação do próximo da fila`, A.cyan, "calendar")}>
-                Preencher
-              </Btn>
-            </div>
-          ))}
-        </Card>
-      </div>
-      {novoOpen && (
-        <div onClick={()=>!novoEnviando && setNovoOpen(false)} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000,padding:S.lg}}>
-          <div onClick={e=>e.stopPropagation()} style={{width:"100%",maxWidth:460,maxHeight:"90vh",overflowY:"auto"}}>
-            <Card>
-              <SectionHead title="Novo agendamento" sub="Criado manualmente pelo painel (sem cobrar sinal)"/>
-              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:S.md}}>
-                <Field label="Nome do cliente"><TextInput value={novoForm.nome} onChange={v=>setNF({nome:v})} placeholder="Ex.: João Silva"/></Field>
-                <Field label="Telefone / WhatsApp"><TextInput value={novoForm.telefone} onChange={v=>setNF({telefone:v})} placeholder="31988887777"/></Field>
-                <Field label="Serviço">
-                  <select value={novoForm.servId} onChange={e=>setNF({servId:e.target.value})} style={{background:A.bg1,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"8px 11px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontAdmin,outline:"none",width:"100%"}}>
-                    <option value="">Escolha…</option>
-                    {(conf.servicos||[]).filter(s=>s.ativo!==false).map(s=>(<option key={s.id} value={s.id}>{s.nome} · {s.duracao}min · R$ {s.preco}</option>))}
-                  </select>
-                </Field>
-                <Field label="Barbeiro (opcional)">
-                  <select value={novoForm.barbeiro} onChange={e=>setNF({barbeiro:e.target.value})} style={{background:A.bg1,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"8px 11px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontAdmin,outline:"none",width:"100%"}}>
-                    <option value="">Qualquer</option>
-                    {(conf.barbeiros||[]).filter(b=>b.ativo!==false).map(b=>(<option key={b.id} value={b.nome}>{b.nome}</option>))}
-                  </select>
-                </Field>
-                <Field label="Data"><TextInput type="date" value={novoForm.data} onChange={v=>setNF({data:v})}/></Field>
-                <Field label="Horário"><TextInput type="time" value={novoForm.hora} onChange={v=>setNF({hora:v})}/></Field>
-              </div>
-              <div style={{marginTop:S.md,display:"flex",justifyContent:"flex-end",gap:S.sm}}>
-                <Btn variant="ghost" size="sm" onClick={()=>setNovoOpen(false)} disabled={novoEnviando}>Cancelar</Btn>
-                <Btn size="sm" onClick={handleNovoSubmit} disabled={novoEnviando}>{novoEnviando?"Criando…":"Criar agendamento"}</Btn>
-              </div>
-            </Card>
+      {viewingSlot && <AdminDialog title={viewingSlot.nome} variant="aq-actions-dialog" onClose={() => setSelectedSlot(null)}>
+        <div className="aq-dialog-body">
+          <p className="aq-form-note">{viewingSlot.hora} · {viewingSlot.servico}</p>
+          <div className="aq-action-list">
+            <button className="aq-btn" type="button" onClick={() => perform(handleReagendar, viewingSlot)}>Reagendar</button>
+            {viewingSlot.status === "risco" && <button className="aq-btn" type="button" disabled={sinaisAtivos[viewingSlot.id]}
+              onClick={() => perform(slot => handleSinal(slot, DB.clientes.find(client => client.id === slot.clienteId)), viewingSlot)}>
+              {sinaisAtivos[viewingSlot.id] ? "Sinal enviado" : "Solicitar sinal"}
+            </button>}
+            {viewingSlot.sinalStatus === "pago" && <button className="aq-btn" type="button" onClick={() => perform(handleEstornar, viewingSlot)}>Estornar sinal</button>}
+            {canMarkAttendance(viewingSlot) && <button className="aq-btn" type="button" onClick={() => perform(handleFalta, viewingSlot)}>Registrar falta</button>}
+            <button className="aq-btn aq-danger" type="button" onClick={() => perform(handleCancelar, viewingSlot)}>Cancelar atendimento</button>
           </div>
         </div>
-      )}
+      </AdminDialog>}
     </div>
-
   );
 };
 
-// ─── CLIENTES PAGE ────────────────────────────────────────────────────────
-const ClientesPage = () => {
+const ClientesPage = ({ initialFilter = "todos" }) => {
   const toast = useToast();
-  const [filter, setFilter] = useState("todos");
+  const [filter, setFilter] = useState(initialFilter);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(null);
   const [cliTab, setCliTab] = useState("ficha"); // v8: abas da ficha do cliente
@@ -4864,368 +4427,28 @@ const ConfigPage = () => {
   );
 };
 
-// ─── MOBILE APP ───────────────────────────────────────────────────────────
-const MobileHome = ({ setScreen }) => (
-  <div style={{background:C.bg0,height:"100%",overflowY:"auto",fontFamily:SHARED.fontClient}}>
-    <div style={{padding:"38px 16px 14px",background:`linear-gradient(180deg, ${C.bg1} 0%, ${C.bg0} 100%)`}}>
-      <div style={{color:C.muted,fontSize:8.5,letterSpacing:"0.12em",textTransform:"uppercase",marginBottom:3}}>Olá, Carlos</div>
-      <div style={{color:C.white,fontWeight:800,fontSize:17,letterSpacing:"-0.02em"}}>Seu próximo horário</div>
-    </div>
-    <div style={{padding:"12px 14px"}}>
-      <div style={{background:`linear-gradient(135deg, #161006, ${C.bg2})`,border:`1px solid ${C.gold}25`,borderRadius:14,padding:"14px",marginBottom:12}}>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:10}}>
-          <div>
-            <div style={{color:C.gold,fontSize:8.5,letterSpacing:"0.1em",textTransform:"uppercase",marginBottom:3}}>Confirmado</div>
-            <div style={{color:C.white,fontWeight:700,fontSize:13}}>Corte de Cabelo</div>
-            <div style={{color:C.muted,fontSize:9,marginTop:3}}>Seg, 12 mai · 14:00 · Carlos Lima</div>
-          </div>
-          <div style={{width:36,height:36,borderRadius:10,background:`${C.gold}12`,border:`1px solid ${C.gold}28`,
-            display:"flex",alignItems:"center",justifyContent:"center",color:C.gold,fontSize:16}}>✂</div>
-        </div>
-        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
-          <div onClick={()=>setScreen(1)} style={{background:C.gold,borderRadius:8,padding:"8px",textAlign:"center",cursor:"pointer"}}>
-            <div style={{color:"#0C0C0C",fontSize:10,fontWeight:700}}>Reagendar</div>
-          </div>
-          <div style={{background:C.bg3,borderRadius:8,padding:"8px",textAlign:"center",cursor:"pointer"}}>
-            <div style={{color:C.muted,fontSize:10}}>Cancelar</div>
-          </div>
-        </div>
-      </div>
-      <div onClick={()=>setScreen(5)} style={{cursor:"pointer",background:`linear-gradient(135deg, #0d0d18, ${C.bg2})`,border:`1px solid ${A.purple}14`,borderRadius:14,padding:"12px 14px",marginBottom:10}}>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:7}}>
-          <div style={{color:C.gold,fontSize:10,fontWeight:700}}>✦ Nível Ouro</div>
-          <div style={{color:C.muted,fontSize:8.5}}>13 visitas</div>
-        </div>
-        <MiniBar pct={65} color={C.gold} height={3}/>
-        <div style={{color:C.muted,fontSize:8,marginTop:4}}>7 visitas para Diamond VIP ✦</div>
-      </div>
-      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:7}}>
-        {[{icon:"📅",label:"Agendar",action:1},{icon:"✂",label:"Serviços",action:1},{icon:"★",label:"Fidelidade",action:5},{icon:"📋",label:"Histórico",action:3}].map((a,i)=>(
-          <div key={i} onClick={()=>a.action!==null&&setScreen(a.action)}
-            style={{background:C.bg2,border:`1px solid ${C.border}`,borderRadius:10,padding:"11px 12px",
-              cursor:a.action!==null?"pointer":"default",transition:`border-color ${M.micro}, transform ${M.micro}`}}
-            onMouseEnter={e=>{e.currentTarget.style.borderColor=`${C.gold}35`;e.currentTarget.style.transform="translateY(-1px)";}}
-            onMouseLeave={e=>{e.currentTarget.style.borderColor=C.border;e.currentTarget.style.transform="translateY(0)";}}
-          >
-            <div style={{fontSize:16,marginBottom:4}}>{a.icon}</div>
-            <div style={{color:C.white,fontSize:10,fontWeight:600}}>{a.label}</div>
-          </div>
-        ))}
-      </div>
-    </div>
-  </div>
-);
-
-const MobileAgendar = ({ setScreen }) => {
-  const [sel, setSel] = useState(1);
-  const [hora, setHora] = useState(null);
-  const [email, setEmail] = useState("");
-  const servicos=[{n:"Corte",p:"R$ 45",d:"45 min"},{n:"Corte + Barba",p:"R$ 65",d:"90 min"},{n:"Barba",p:"R$ 30",d:"30 min"},{n:"Combo VIP",p:"R$ 90",d:"120 min"}];
-  const horarios=["09:00","10:00","11:30","14:00","15:30","17:00"];
-  return (
-    <div style={{background:C.bg0,height:"100%",overflowY:"auto",fontFamily:SHARED.fontClient}}>
-      <div style={{padding:"36px 14px 12px",background:C.bg1,borderBottom:`1px solid ${C.border}`}}>
-        <div style={{color:C.muted,fontSize:8,letterSpacing:"0.1em",textTransform:"uppercase",marginBottom:2}}>Agendar</div>
-        <div style={{color:C.white,fontWeight:700,fontSize:14}}>Escolha o serviço</div>
-      </div>
-      <div style={{padding:"12px 14px"}}>
-        <div style={{display:"flex",flexDirection:"column",gap:5,marginBottom:12}}>
-          {servicos.map((s,i)=>(
-            <div key={i} onClick={()=>setSel(i)} style={{
-              background:sel===i?`${C.gold}10`:C.bg2,
-              border:`1px solid ${sel===i?C.gold+"42":"#282828"}`,
-              borderRadius:10,padding:"9px 11px",cursor:"pointer",
-              display:"flex",justifyContent:"space-between",alignItems:"center",
-              transition:`all ${M.micro}`,
-              transform:sel===i?"translateX(2px)":"translateX(0)",
-            }}>
-              <div>
-                <div style={{color:C.white,fontSize:11,fontWeight:600}}>{s.n}</div>
-                <div style={{color:C.muted,fontSize:8.5}}>{s.d}</div>
-              </div>
-              <div style={{display:"flex",alignItems:"center",gap:5}}>
-                <span style={{color:sel===i?C.gold:C.muted,fontSize:11,fontWeight:700}}>{s.p}</span>
-                {sel===i&&<span style={{color:C.gold,fontSize:11}}>✓</span>}
-              </div>
-            </div>
-          ))}
-        </div>
-        <div style={{color:C.muted,fontSize:8,letterSpacing:"0.1em",textTransform:"uppercase",marginBottom:7}}>Horários · Amanhã</div>
-        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:5,marginBottom:12}}>
-          {horarios.map(h=>(
-            <div key={h} onClick={()=>setHora(h)} style={{
-              background:hora===h?C.gold:C.bg2,
-              border:`1px solid ${hora===h?C.gold:"#282828"}`,
-              borderRadius:8,padding:"7px 4px",textAlign:"center",cursor:"pointer",
-              color:hora===h?"#0C0C0C":C.white,
-              fontSize:10,fontWeight:hora===h?700:400,
-              transition:`all 150ms ${M.curve}`,
-              transform:hora===h?"scale(1.04)":"scale(1)",
-              boxShadow:hora===h?`0 0 10px ${C.gold}44`:"none",
-            }}>{h}</div>
-          ))}
-        </div>
-        {/* SEÇÃO 32.7 — e-mail opcional + incentivo ao convite no Google Calendar.
-            O contrato api.agendar({...payload}) já repassa `email` ao GAS. */}
-        <div style={{color:C.muted,fontSize:8,letterSpacing:"0.1em",textTransform:"uppercase",marginBottom:5}}>Seu e-mail (opcional)</div>
-        <input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="voce@email.com"
-          style={{width:"100%",boxSizing:"border-box",background:C.bg2,border:`1px solid ${email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)?C.gold:"#282828"}`,
-            borderRadius:8,padding:"8px 10px",color:C.white,fontSize:11,outline:"none",marginBottom:6,fontFamily:SHARED.fontClient}}/>
-        <div style={{display:"flex",alignItems:"center",gap:5,marginBottom:12,color:C.gold,fontSize:8.5}}>
-          <span>📅</span><span>Receba o convite no seu Google Calendar — difícil esquecer!</span>
-        </div>
-        <div onClick={()=>hora&&setScreen(2)} style={{
-          background:hora?C.gold:C.bg3,borderRadius:10,padding:10,textAlign:"center",
-          color:hora?"#0C0C0C":C.muted,fontWeight:700,fontSize:11,
-          cursor:hora?"pointer":"default",transition:`all ${M.base}`,
-          boxShadow:hora?`0 0 16px ${C.gold}44`:"none",
-          transform:hora?"translateY(-1px)":"translateY(0)",
-        }}>
-          {hora?`Confirmar — ${hora}`:"Selecione um horário"}
-        </div>
-      </div>
-    </div>
-  );
-};
-
-const MobileConfirm = () => (
-  <div style={{background:C.bg0,height:"100%",display:"flex",flexDirection:"column",
-    alignItems:"center",justifyContent:"center",padding:20,fontFamily:SHARED.fontClient}}>
-    <div style={{width:52,height:52,borderRadius:"50%",background:`${C.gold}15`,border:`2px solid ${C.gold}`,
-      display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,marginBottom:12,
-      boxShadow:`0 0 24px ${C.gold}30`,color:C.gold,animation:`scaleIn ${M.spring}`}}>✓</div>
-    <div style={{color:C.white,fontWeight:800,fontSize:14,marginBottom:3,animation:`fadeUp ${M.base} 0.1s both`}}>Agendado!</div>
-    <div style={{color:C.gold,fontSize:9.5,marginBottom:14,animation:`fadeUp ${M.base} 0.2s both`}}>Confirmação no WhatsApp</div>
-    <div style={{background:C.bg2,border:`1px solid ${C.gold}18`,borderRadius:12,padding:"12px 14px",
-      width:"100%",animation:`fadeUp ${M.base} 0.3s both`}}>
-      {[["Serviço","Corte + Barba"],["Data","Seg, 12 mai"],["Horário","14:00"],
-        ["Profissional","Carlos Lima"],["Valor","R$ 65,00"]].map(([k,v])=>(
-        <div key={k} style={{display:"flex",justifyContent:"space-between",padding:"4px 0",borderBottom:`1px solid ${C.bg1}`}}>
-          <span style={{color:C.muted,fontSize:9}}>{k}</span>
-          <span style={{color:C.white,fontSize:9,fontWeight:600}}>{v}</span>
-        </div>
-      ))}
-    </div>
-    <div style={{color:C.muted,fontSize:8,marginTop:10,textAlign:"center",lineHeight:1.7,animation:`fadeUp ${M.base} 0.4s both`}}>
-      Lembrete automático 24h antes<br/>Responda <b style={{color:C.gold}}>C</b> para confirmar
-    </div>
-  </div>
-);
-
-const MobileHistorico = ({ setScreen }) => {
-  const visitas=[
-    {d:"03 Mai 2026",s:"Corte + Barba",v:65,prof:"Carlos Lima"},
-    {d:"15 Abr 2026",s:"Corte",v:45,prof:"Carlos Lima"},
-    {d:"28 Mar 2026",s:"Barba",v:30,prof:"João P."},
-    {d:"10 Mar 2026",s:"Combo VIP",v:90,prof:"Carlos Lima"},
-    {d:"22 Fev 2026",s:"Corte",v:45,prof:"Carlos Lima"},
-  ];
-  const total=visitas.reduce((a,b)=>a+b.v,0);
-  return (
-    <div style={{background:C.bg0,height:"100%",overflowY:"auto",fontFamily:SHARED.fontClient}}>
-      <div style={{padding:"36px 14px 12px",background:C.bg1,borderBottom:`1px solid ${C.border}`,display:"flex",alignItems:"center",gap:10}}>
-        <div onClick={()=>setScreen(0)} style={{cursor:"pointer",color:C.gold,fontSize:16}}>‹</div>
-        <div>
-          <div style={{color:C.muted,fontSize:8,letterSpacing:"0.1em",textTransform:"uppercase"}}>Histórico</div>
-          <div style={{color:C.white,fontWeight:700,fontSize:14}}>Suas visitas</div>
-        </div>
-      </div>
-      <div style={{padding:"12px 14px"}}>
-        <div style={{display:"flex",gap:7,marginBottom:12}}>
-          <div style={{flex:1,background:C.bg2,border:`1px solid ${C.border}`,borderRadius:10,padding:"10px"}}>
-            <div style={{color:C.muted,fontSize:8,textTransform:"uppercase"}}>Visitas</div>
-            <div style={{color:C.gold,fontSize:18,fontWeight:800}}>{visitas.length}</div>
-          </div>
-
-        </div>
-        <div style={{display:"flex",flexDirection:"column",gap:6}}>
-          {visitas.map((v,i)=>(
-            <div key={i} style={{background:C.bg2,border:`1px solid ${C.border}`,borderRadius:10,padding:"10px 12px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-              <div>
-                <div style={{color:C.white,fontSize:11,fontWeight:600}}>{v.s}</div>
-                <div style={{color:C.muted,fontSize:8.5,marginTop:2}}>{v.d} · {v.prof}</div>
-              </div>
-
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-};
-
-const MobilePerfil = ({ setScreen }) => (
-  <div style={{background:C.bg0,height:"100%",overflowY:"auto",fontFamily:SHARED.fontClient}}>
-    <div style={{padding:"36px 14px 12px",background:C.bg1,borderBottom:`1px solid ${C.border}`,display:"flex",alignItems:"center",gap:10}}>
-      <div onClick={()=>setScreen(0)} style={{cursor:"pointer",color:C.gold,fontSize:16}}>‹</div>
-      <div>
-        <div style={{color:C.muted,fontSize:8,letterSpacing:"0.1em",textTransform:"uppercase"}}>Perfil</div>
-        <div style={{color:C.white,fontWeight:700,fontSize:14}}>Minha conta</div>
-      </div>
-    </div>
-    <div style={{padding:"16px 14px"}}>
-      <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:8,marginBottom:16}}>
-        <div style={{width:64,height:64,borderRadius:"50%",background:`linear-gradient(135deg,${C.gold},${C.bronze})`,display:"flex",alignItems:"center",justifyContent:"center",color:"#0C0C0C",fontWeight:800,fontSize:22}}>C</div>
-        <div style={{textAlign:"center"}}>
-          <div style={{color:C.white,fontWeight:700,fontSize:14}}>Carlos Mendes</div>
-          <div style={{color:C.gold,fontSize:9.5,marginTop:2}}>✦ Nível Ouro · 13 visitas</div>
-        </div>
-      </div>
-      <div style={{display:"flex",flexDirection:"column",gap:6}}>
-        {[["Telefone","(31) 98888-1234"],["E-mail","carlos@email.com"],["Cliente desde","Jan 2024"],["Lembretes","WhatsApp ativo"]].map(([k,v])=>(
-          <div key={k} style={{background:C.bg2,border:`1px solid ${C.border}`,borderRadius:10,padding:"11px 12px",display:"flex",justifyContent:"space-between"}}>
-            <span style={{color:C.muted,fontSize:10}}>{k}</span>
-            <span style={{color:C.white,fontSize:10,fontWeight:600}}>{v}</span>
-          </div>
-        ))}
-      </div>
-      <div onClick={()=>setScreen(3)} style={{marginTop:12,background:C.bg3,borderRadius:10,padding:11,textAlign:"center",cursor:"pointer",color:C.gold,fontSize:11,fontWeight:600}}>Ver histórico de visitas</div>
-    </div>
-  </div>
-);
-
-const MobileFidelidade = ({ setScreen }) => {
-  useStore(configStore);
-  const fid = getFidelidade();
-  // Programa desligado → não mostra nada de fidelidade ao cliente
-  if (!fid.ativo) {
-    return (
-      <div style={{background:C.bg0,height:"100%",overflowY:"auto",fontFamily:SHARED.fontClient}}>
-        <div style={{padding:"36px 14px 12px",background:C.bg1,borderBottom:`1px solid ${C.border}`,display:"flex",alignItems:"center",gap:10}}>
-          <div onClick={()=>setScreen(0)} style={{cursor:"pointer",color:C.gold,fontSize:16}}>‹</div>
-          <div style={{color:C.white,fontWeight:700,fontSize:14}}>Fidelidade</div>
-        </div>
-        <div style={{padding:"40px 20px",textAlign:"center",color:C.muted,fontSize:12}}>
-          Programa de fidelidade indisponível no momento.
-        </div>
-      </div>
-    );
-  }
-  const visitasDemo = 8; // no app real virá do cadastro do cliente
-  const niveisAsc = [...fid.niveis].sort((a,b)=>a.min-b.min);
-  const atual = nivelPorVisitas(visitasDemo);
-  const idxAtual = niveisAsc.findIndex(n=>n.label===atual.label);
-  const prox = niveisAsc[idxAtual+1];
-  const faltam = prox ? Math.max(0, prox.min - visitasDemo) : 0;
-  const pct = prox ? Math.min(100, Math.round((visitasDemo/prox.min)*100)) : 100;
-  const recompensasVisiveis = fid.recompensas.filter(r=>r.ativo);
-  return (
-    <div style={{background:C.bg0,height:"100%",overflowY:"auto",fontFamily:SHARED.fontClient}}>
-      <div style={{padding:"36px 14px 12px",background:C.bg1,borderBottom:`1px solid ${C.border}`,display:"flex",alignItems:"center",gap:10}}>
-        <div onClick={()=>setScreen(0)} style={{cursor:"pointer",color:C.gold,fontSize:16}}>‹</div>
-        <div>
-          <div style={{color:C.muted,fontSize:8,letterSpacing:"0.1em",textTransform:"uppercase"}}>Fidelidade</div>
-          <div style={{color:C.white,fontWeight:700,fontSize:14}}>Seu nível</div>
-        </div>
-      </div>
-      <div style={{padding:"14px"}}>
-        <div style={{background:`linear-gradient(135deg, #161006, ${C.bg2})`,border:`1px solid ${C.gold}25`,borderRadius:14,padding:"16px",marginBottom:14,textAlign:"center"}}>
-          <div style={{color:C.gold,fontSize:9,letterSpacing:"0.1em",textTransform:"uppercase",marginBottom:4}}>Nível atual</div>
-          <div style={{color:C.white,fontWeight:800,fontSize:20}}>{atual.icon} {atual.label}</div>
-          {prox && <>
-            <div style={{margin:"12px 0 6px"}}><MiniBar pct={pct} color={C.gold} height={5}/></div>
-            <div style={{color:C.muted,fontSize:9}}>{faltam} {faltam===1?"visita":"visitas"} para {prox.label}</div>
-          </>}
-        </div>
-        {/* Benefícios do nível atual */}
-        {atual.beneficios?.length>0 && <>
-          <div style={{color:C.muted,fontSize:8,letterSpacing:"0.1em",textTransform:"uppercase",marginBottom:8}}>Seus benefícios</div>
-          <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:14}}>
-            {atual.beneficios.map((b,i)=>(
-              <span key={i} style={{background:`${C.gold}12`,border:`1px solid ${C.gold}30`,color:C.gold,borderRadius:8,padding:"5px 10px",fontSize:10,fontWeight:600}}>{b}</span>
-            ))}
-          </div>
-        </>}
-        <div style={{color:C.muted,fontSize:8,letterSpacing:"0.1em",textTransform:"uppercase",marginBottom:8}}>Trilha de níveis</div>
-        <div style={{display:"flex",flexDirection:"column",gap:6,marginBottom:14}}>
-          {[...fid.niveis].sort((a,b)=>a.min-b.min).map((nv,i)=>(
-            <div key={i} style={{background:C.bg2,border:`1px solid ${nv.label===atual.label?nv.cor+"55":C.border}`,borderRadius:10,padding:"10px 12px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-              <div style={{display:"flex",alignItems:"center",gap:8}}>
-                <div style={{width:8,height:8,borderRadius:"50%",background:nv.cor}}/>
-                <span style={{color:C.white,fontSize:11,fontWeight:600}}>{nv.icon} {nv.label}</span>
-              </div>
-              <span style={{color:C.muted,fontSize:9}}>{nv.min}+ visitas</span>
-            </div>
-          ))}
-        </div>
-        {recompensasVisiveis.length>0 && <>
-          <div style={{color:C.muted,fontSize:8,letterSpacing:"0.1em",textTransform:"uppercase",marginBottom:8}}>Recompensas</div>
-          <div style={{display:"flex",flexDirection:"column",gap:6}}>
-            {recompensasVisiveis.map((r,i)=>(
-              <div key={r.id} style={{background:C.bg2,border:`1px solid ${C.border}`,borderRadius:10,padding:"10px 12px",display:"flex",alignItems:"center",gap:10}}>
-                <div style={{fontSize:16}}>{r.icon}</div>
-                <div style={{flex:1}}><div style={{color:C.white,fontSize:11,fontWeight:600}}>{r.descricao}</div><div style={{color:C.muted,fontSize:8.5}}>{r.marco}</div></div>
-              </div>
-            ))}
-          </div>
-        </>}
-      </div>
-    </div>
-  );
-};
-
-const MobilePreview = () => {
-  const live = useLive();
-  const [screen, setScreen] = useState(0);
-  const screens=["Home","Agendar","OK","Hist.","Perfil","Pontos"];
-  if (live.mode === "real") return null; // C9/D1: é uma ilustração com dados de exemplo — some no modo conectado
-  return (
-    <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:14}}>
-      <div style={{
-        width:238,height:478,borderRadius:32,background:"#080808",border:"2px solid #252525",
-        boxShadow:`0 0 0 1px #111, 0 24px 48px #00000099, 0 0 40px ${C.gold}14`,
-        overflow:"hidden",display:"flex",flexDirection:"column",position:"relative",
-      }}>
-        <div style={{position:"absolute",top:0,left:"50%",transform:"translateX(-50%)",
-          width:68,height:18,background:"#080808",borderRadius:"0 0 12px 12px",zIndex:10,
-          display:"flex",alignItems:"center",justifyContent:"center"}}>
-          <div style={{width:28,height:3.5,borderRadius:2,background:"#1a1a1a"}}/>
-        </div>
-        <div style={{flex:1,overflow:"hidden",position:"relative"}}>
-          {screen===0&&<MobileHome setScreen={setScreen}/>}
-          {screen===1&&<MobileAgendar setScreen={setScreen}/>}
-          {screen===2&&<MobileConfirm/>}
-          {screen===3&&<MobileHistorico setScreen={setScreen}/>}
-          {screen===4&&<MobilePerfil setScreen={setScreen}/>}
-          {screen===5&&<MobileFidelidade setScreen={setScreen}/>}
-        </div>
-        <div style={{background:C.bg1,borderTop:`1px solid ${C.border}`,padding:"8px 0",display:"flex",justifyContent:"center",gap:5}}>
-          {screens.map((s,i)=>(
-            <div key={i} onClick={()=>setScreen(i)} style={{cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:3}}>
-              <div style={{width:i===screen?16:4,height:3,borderRadius:2,background:i===screen?C.gold:"#2e2e2e",
-                transition:`all ${M.base}`}}/>
-              <span style={{color:i===screen?C.gold:"#333",fontSize:6.5,fontWeight:i===screen?600:400}}>{s}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-      <div style={{color:A.textMuted,fontSize:8,letterSpacing:"0.1em",textTransform:"uppercase"}}>Área do Cliente · Mobile First</div>
-    </div>
-  );
-};
-
 // ─── HOME PAGE ────────────────────────────────────────────────────────────
-const HomePage = () => (
-  <div style={{display:"flex",flexDirection:"column",gap:S.lg}}>
-    <MorningBriefing/>
-    <KPIStrip/>
-    <div className="aq-row-stack" style={{display:"flex",gap:S.md,alignItems:"flex-start"}}>
-      <div className="aq-fixed-auto" style={{flex:"0 0 340px",width:"100%",maxWidth:"100%"}}><AgendaDia/></div>
-      <div style={{flex:1,display:"flex",flexDirection:"column",gap:S.md,minWidth:0,width:"100%"}}>
-        <div className="aq-row-stack" style={{display:"flex",gap:S.md}}>
-          <div style={{flex:1}}><RetencaoChart/></div>
-          <div style={{flex:1}}><ScoreDistrib/></div>
-        </div>
-        <div className="aq-row-stack" style={{display:"flex",gap:S.md}}>
-          <div style={{flex:1}}><ClientesRisco/></div>
-          <div style={{flex:1}}><WaitlistHome/></div>
-        </div>
+const HomePage = ({ agenda, navigate }) => {
+  const now = useLiveTime();
+  return (
+    <div className="aq-page">
+      <div className="aq-page-head">
+        <div><h1>Hoje</h1><p>{formatDateBR(now)}</p></div>
+        <button className="aq-btn" type="button" onClick={() => navigate("agenda")}><Ico n="calendar" size={18}/>Ver agenda</button>
+      </div>
+      <DailyMetrics agenda={agenda}/>
+      <div className="aq-today-layout">
+        <MorningBriefing agenda={agenda} navigate={navigate}/>
+        <AgendaDia agenda={agenda} navigate={navigate}/>
+      </div>
+      <div className="aq-analysis">
+        <h2>Indicadores do negócio</h2>
+        <div className="aq-analysis-grid"><RetencaoChart/><ScoreDistrib/><ClientesRisco/><WaitlistHome/></div>
         <MetricasReais/>
       </div>
-      <div className="aq-hide-mobile" style={{flexShrink:0}}><MobilePreview/></div>
     </div>
-  </div>
-);
+  );
+};
 
 // ─── ONBOARDING · PRIMEIRO ACESSO (v9.1 · wizard 3 passos) ────────────────
 // Aparece só na 1ª execução (flag em localStorage). Captura o essencial e
@@ -5330,16 +4553,6 @@ const Onboarding = ({ onDone }) => {
 
 // ─── APP ROOT ─────────────────────────────────────────────────────────────
 // ─── RESPONSIVO · detector de celular ─────────────────────────────────────
-const useIsMobile = (bp = 820) => {
-  const [m, setM] = useState(() => (typeof window !== "undefined" ? window.innerWidth < bp : false));
-  useEffect(() => {
-    const on = () => setM(window.innerWidth < bp);
-    window.addEventListener("resize", on); on();
-    return () => window.removeEventListener("resize", on);
-  }, [bp]);
-  return m;
-};
-
 // ─── ESTILO DE TEMA · cores dinâmicas + regras responsivas ────────────────
 // Injeta as cores que dependem do tema (fundo, placeholder, scrollbar) e as
 // regras @media que tornam o painel usável no celular. Assina o themeStore
@@ -5350,14 +4563,19 @@ const ThemeStyle = () => {
   return (
     <style>{`
       html, body { background:${A.bg0}; margin:0; }
+      :root {
+        --aq-bg:${A.bg0}; --aq-rail:${A.bg1}; --aq-surface:${A.bg2}; --aq-hover:${A.bg3};
+        --aq-border:${A.borderHi}; --aq-line:${A.border}; --aq-ink:${A.textPri}; --aq-muted:${A.textSec};
+        --aq-accent:${light ? "#825820" : "#E0B775"}; --aq-primary:${light ? "#825820" : "#D8A55C"};
+        --aq-on-primary:${light ? "#FFFFFF" : "#1D150B"}; --aq-danger:${light ? "#B42222" : "#FF9690"};
+        --aq-faint:${light ? "#EEE6D7" : "#2A2318"}; --aq-font:${SHARED.fontAdmin};
+        --aq-scheme:${light ? "light" : "dark"};
+      }
       input::placeholder, textarea::placeholder { color:${A.textMuted}; }
       *::-webkit-scrollbar-thumb { background:${A.bg4}; border-radius:3px; }
       input, textarea, select { color-scheme:${light ? "light" : "dark"}; }
       @media (max-width: 820px) {
         .aq-row-stack { flex-direction:column !important; }
-        .aq-hide-mobile { display:none !important; }
-        .aq-grid-1 { grid-template-columns:1fr !important; }
-        .aq-fixed-auto { flex:1 1 auto !important; }
       }
     `}</style>
   );
@@ -5444,214 +4662,91 @@ const LoginScreen = ({ onLogin, error }) => {
 };
 
 function AppInner() {
-  useStore(themeStore);                 // re-renderiza (cascata) ao trocar tema
+  useStore(themeStore);
   const live = useLive();
-  const mobile = useIsMobile();
-  const [drawer, setDrawer] = useState(false);
-  const [maisOpen, setMaisOpen] = useState(false); // v12: aba "Mais" da barra inferior
-
   const [activeNav, setActiveNav] = useState("dash");
+  const [agenda, setAgenda] = useState(() => DB.agenda);
+  const [focusSlot, setFocusSlot] = useState(null);
+  const [clientFilter, setClientFilter] = useState("todos");
+  const [overlay, setOverlay] = useState(null);
+  const [bookingTime, setBookingTime] = useState("");
   const [showOnboard, setShowOnboard] = useState(() => !isOnboarded());
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [notifsOpen, setNotifsOpen] = useState(false);
-  const [notifsList, setNotifsList] = useState(NOTIFS_DATA);
-  const unreadCount = notifsList.filter(n=>n.unread).length;
+  const [notifications, setNotifications] = useState(() => live.mode === "demo" ? NOTIFS_DATA : []);
+  const mainRef = useRef(null);
+  const closeOverlay = () => setOverlay(null);
 
-  // v8: ZeroThink com persistência de sessão
-  const DISMISS_KEY = "aquino_zerothink_dismissed_v8";
-  const [zeroThinkTrigger, setZeroThinkTrigger] = useState(null);
-
-  const handleDismiss = useCallback(() => {
-    setZeroThinkTrigger(null);
-    try { sessionStorage.setItem(DISMISS_KEY, "1"); } catch(e) {}
-  }, []);
-
-  // v8: Keyboard shortcuts globais — ⌘K busca, Esc fecha
-  useEffect(()=>{
-    const handler=(e)=>{
-      if((e.metaKey||e.ctrlKey)&&e.key==="k"){ e.preventDefault(); setSearchOpen(true); setNotifsOpen(false); }
-      if(e.key==="Escape"){ setSearchOpen(false); setNotifsOpen(false); setDrawer(false); }
-    };
-    window.addEventListener("keydown",handler);
-    return ()=>window.removeEventListener("keydown",handler);
-  },[]);
-
-  // ZeroThink só no modo demonstração (usa clientes de exemplo; no real os IDs diferem)
-  useEffect(()=>{
-    if (activeNav !== "dash") return;
-    if (live.mode !== "demo") return;
-    try { if (sessionStorage.getItem(DISMISS_KEY)) return; } catch(e) {}
-    const t=setTimeout(()=>{
-      setZeroThinkTrigger({
-        slot:"15:30", client:"Marcos Duarte",
-        waitlist:[
-          { nome:"Felipe Gomes", nivel:"Bronze", score:BE.calcScore(MOCK_DB.clientes.find(c=>c.id===9)) },
-          { nome:"Roberto Melo",  nivel:"Prata",  score:BE.calcScore(MOCK_DB.clientes.find(c=>c.id===10)) },
-        ],
-      });
-    },5000);
-    return ()=>clearTimeout(t);
-  },[activeNav, live.mode]);
-
-  const navigate = useCallback((nav)=>{
-    setActiveNav(nav);
-    setSearchOpen(false);
-  },[]);
-
-  const topbar={
-    dash:    {title:"Hoje",          subtitle:"Resumo do dia da sua barbearia"},
-    agenda:  {title:"Agenda",        subtitle:`${DB.agenda.length} horário(s) hoje · ${DB.agenda.filter(x=>["confirmado","realizado"].includes(x.status)).length} confirmado(s)`},
-    clients: {title:"Clientes",      subtitle:`${DB.clientes.length} cliente(s) cadastrado(s) · ${DB.clientes.filter(c=>BE.shouldFlagRisk(c)).length} precisando de atenção`},
-    crm:     {title:"CRM",           subtitle:"Mensagens, campanhas e reativação de clientes"},
-    finance: {title:"Financeiro",    subtitle:"Receitas, despesas e resultado do mês"},
-    caixa:   {title:"Caixa",         subtitle:"Comandas, pagamentos, sangria e cupons"},
-    loyalty: {title:"Fidelização",   subtitle:"Programa de pontos e níveis dos clientes"},
-    waitlist:{title:"Fila de espera",subtitle:`${DB.waitlist.length} cliente(s) aguardando vaga`},
-    reports: {title:"Relatórios",    subtitle:"Exportações em CSV e PDF"},
-    config:  {title:"Configurações", subtitle:"Serviços, equipe, horários e dados da barbearia"},
-    system:  {title:"Sistema",       subtitle:"Conexões do site e integrações"},
-    central: {title:"Central do Projeto", subtitle:"Roadmap, checklist de lançamento e versão DEMO"},
+  const navigate = (page, slotId, filter) => {
+    setFocusSlot(slotId != null ? { id: slotId } : null);
+    setClientFilter(filter || "todos");
+    setActiveNav(page);
+    setOverlay(null);
+    mainRef.current?.scrollTo(0, 0);
+  };
+  const openBooking = time => {
+    setBookingTime(typeof time === "string" ? time : "");
+    setOverlay("booking");
   };
 
-  const renderPage=()=>{
-    switch(activeNav){
-      case "dash":     return <HomePage/>;
-      case "agenda":   return <AgendaPage/>;
-      case "clients":  return <ClientesPage/>;
+  useEffect(() => {
+    const shortcut = event => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && !showOnboard && !document.querySelector("dialog[open]")) {
+        event.preventDefault();
+        setOverlay("search");
+      }
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [showOnboard]);
+
+  const page = ADMIN_NAV.flatMap(group => group.items).find(item => item.id === activeNav);
+  const isCriticalPage = activeNav === "dash" || activeNav === "agenda";
+  const renderPage = () => {
+    switch (activeNav) {
+      case "dash":     return <HomePage agenda={agenda} navigate={navigate}/>;
+      case "agenda":   return <AgendaPage agendaState={agenda} setAgendaState={setAgenda} onNew={openBooking} focusSlot={focusSlot} navigate={navigate}/>;
+      case "clients":  return <ClientesPage key={clientFilter} initialFilter={clientFilter}/>;
       case "crm":      return <CRMPage/>;
       case "finance":  return <FinanceiroPage/>;
       case "caixa":    return <CaixaPage/>;
-      case "loyalty":  return <LoyaltyPage/>;
+      case "loyalty":   return <LoyaltyPage/>;
       case "waitlist": return <WaitlistPage/>;
       case "reports":  return <RelatoriosPage/>;
       case "config":   return <ConfigPage/>;
       case "system":   return <SystemPage/>;
       case "central":  return <CentralPage/>;
-      default:         return <HomePage/>;
+      default:        return null;
     }
   };
 
   return (
-    <>
+    <div className="aq-admin">
       <style>{KEYFRAMES}</style>
-
-      {showOnboard && <Onboarding onDone={()=>setShowOnboard(false)}/>}
-
-      {/* v8: Busca global funcional */}
-      <SearchModal open={searchOpen} onClose={()=>setSearchOpen(false)} onNavigate={navigate}/>
-
-      {/* v8: Painel de notificações */}
-      <NotificationsPanel open={notifsOpen} onClose={()=>setNotifsOpen(false)}/>
-
-      {live.mode==="demo" && <ZeroThinkBanner trigger={zeroThinkTrigger} onDismiss={handleDismiss}/>}
-
-      <div style={{
-        minHeight:"100vh", background:A.bg0, color:A.textPri,
-        fontFamily:SHARED.fontAdmin, display:"flex", flexDirection:"column",
-      }}>
-        <div style={{display:"flex",flex:1,minHeight:0}}>
-          {/* Desktop: barra lateral fixa. Celular: gaveta deslizante. */}
-          {!mobile && <Sidebar active={activeNav} setActive={setActiveNav}/>}
-          {mobile && drawer && (
-            <div onClick={()=>setDrawer(false)} style={{
-              position:"fixed", inset:0, zIndex:400, background:"rgba(0,0,0,0.5)",
-              animation:`overlayIn ${M.base}`,
-            }}>
-              <div onClick={e=>e.stopPropagation()} style={{
-                height:"100%", width:230, boxShadow:"2px 0 24px rgba(0,0,0,0.45)",
-                animation:`slideInLeft ${M.base}`,
-              }}>
-                <Sidebar active={activeNav} setActive={(id)=>{ setActiveNav(id); setDrawer(false); }}/>
-              </div>
-            </div>
-          )}
-          <div style={{flex:1,display:"flex",flexDirection:"column",minWidth:0,overflow:"auto"}}>
-            <Topbar
-              {...topbar[activeNav]}
-              mobile={mobile}
-              onMenu={()=>setDrawer(true)}
-              onSearchOpen={()=>{ setSearchOpen(true); setNotifsOpen(false); }}
-              onNotifsOpen={()=>setNotifsOpen(v=>!v)}
-              notifsOpen={notifsOpen}
-              unreadCount={unreadCount}
-            />
-            <div
-              key={activeNav}
-              style={{
-                padding: mobile ? `${S.md}px ${S.md}px 96px` : `${S.xl}px ${S.xxl}px ${S.xxl}px`,
-                animation:`pageEnter ${M.enter} both`, minWidth:0,
-              }}
-            >
-              {renderPage()}
-            </div>
+      {showOnboard && <Onboarding onDone={() => setShowOnboard(false)}/>}
+      <aside className="aq-sidebar">
+        <Brand/>
+        <AdminNavigation active={activeNav} navigate={navigate}/>
+        <AdminAccount {...live}/>
+      </aside>
+      <div className="aq-workspace">
+        <Topbar title={isCriticalPage ? "Painel de gestão" : page.label}
+          onSearch={() => setOverlay("search")} onNotifications={() => setOverlay("notifications")}
+          unread={notifications.filter(item => item.unread).length} onNew={openBooking}/>
+        <main className="aq-main" ref={mainRef} aria-label={page.label}>
+          <div className={isCriticalPage ? "aq-content" : "aq-content aq-legacy"} key={activeNav}>
+            {renderPage()}
           </div>
-        </div>
-        <div style={{
-          padding: mobile ? "7px 14px" : "7px 24px", background:A.bg1, borderTop:`1px solid ${A.border}`,
-          display:"flex", justifyContent:"space-between", alignItems:"center", flexShrink:0, gap:8,
-        }}>
-          <span style={{color:A.textMuted,fontSize:8.5,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
-            AQUINO Barbearia & Estética · Painel de gestão
-          </span>
-          <span style={{
-            color: live.mode==="real" ? A.green : A.amber, fontSize:8.5, flexShrink:0,
-            display:"flex", alignItems:"center", gap:5,
-          }}>
-            <span style={{width:5,height:5,borderRadius:"50%",
-              background:live.mode==="real"?A.green:A.amber,
-              boxShadow:`0 0 4px ${live.mode==="real"?A.green:A.amber}88`,
-              animation:"pulse 2s ease-in-out infinite"}}/>
-            {live.mode==="real" ? `Conectado${live.perfil ? ` · ${live.perfil}` : ""}` : "Modo demonstração"}
-          </span>
-        </div>
-
-        {/* v12: barra inferior de 5 abas no celular (blueprint Layout_e_IA_v7 / 02_SPEC_PAINEL_ADMIN) */}
-        {mobile && maisOpen && (
-          <div onClick={()=>setMaisOpen(false)} style={{position:"fixed",inset:0,zIndex:480,background:"rgba(0,0,0,0.5)"}}>
-            <div onClick={e=>e.stopPropagation()} style={{position:"absolute",left:0,right:0,bottom:62,background:A.bg1,borderTop:`1px solid ${A.border}`,borderRadius:"16px 16px 0 0",padding:"14px 12px 12px",boxShadow:"0 -10px 30px rgba(0,0,0,.35)"}}>
-              <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:8}}>
-                {[{id:"crm",l:"CRM",i:"crm"},{id:"finance",l:"Financeiro",i:"finance"},{id:"caixa",l:"Caixa",i:"finance"},{id:"loyalty",l:"Fidelização",i:"loyalty"},
-                  {id:"waitlist",l:"Fila",i:"waitlist"},{id:"reports",l:"Relatórios",i:"reports"},{id:"config",l:"Config.",i:"settings"},{id:"system",l:"Sistema",i:"cpu"},{id:"central",l:"Central",i:"reports"}].map(it=>(
-                  <div key={it.id} onClick={()=>{ setActiveNav(it.id); setMaisOpen(false); }} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:6,padding:"10px 4px",borderRadius:R.md,
-                    background:activeNav===it.id?`${A.blue}12`:A.bg2,border:`1px solid ${activeNav===it.id?A.blue+"30":A.border}`,cursor:"pointer"}}>
-                    <Ico n={it.i} size={15} color={activeNav===it.id?A.cyan:A.textSec}/>
-                    <span style={{fontSize:9.5,color:A.textPri,fontWeight:600}}>{it.l}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-        {mobile && (
-          <div style={{position:"fixed",left:0,right:0,bottom:0,zIndex:470,display:"flex",alignItems:"flex-end",justifyContent:"space-around",
-            background:A.bg1,borderTop:`1px solid ${A.border}`,padding:"6px 4px calc(8px + env(safe-area-inset-bottom, 0px))"}}>
-            {[{id:"dash",l:"Hoje",i:"sun"},{id:"agenda",l:"Agenda",i:"calendar"}].map(it=>(
-              <div key={it.id} onClick={()=>{ setActiveNav(it.id); setMaisOpen(false); }} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:3,padding:"4px 10px",cursor:"pointer"}}>
-                <Ico n={it.i} size={17} color={activeNav===it.id?A.cyan:A.textMuted}/>
-                <span style={{fontSize:9.5,fontWeight:activeNav===it.id?700:500,color:activeNav===it.id?A.textPri:A.textMuted}}>{it.l}</span>
-              </div>
-            ))}
-            <div onClick={()=>{ setActiveNav("agenda"); setMaisOpen(false); }} aria-label="Novo agendamento"
-              style={{width:46,height:46,borderRadius:"50%",background:`linear-gradient(135deg,${A.blue},${A.blueHi})`,display:"flex",alignItems:"center",justifyContent:"center",
-                color:"#fff",fontSize:26,fontWeight:700,marginTop:-20,boxShadow:`0 6px 16px ${A.blue}55`,cursor:"pointer",lineHeight:1}}>+</div>
-            {[{id:"clients",l:"Clientes",i:"clients"}].map(it=>(
-              <div key={it.id} onClick={()=>{ setActiveNav(it.id); setMaisOpen(false); }} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:3,padding:"4px 10px",cursor:"pointer"}}>
-                <Ico n={it.i} size={17} color={activeNav===it.id?A.cyan:A.textMuted}/>
-                <span style={{fontSize:9.5,fontWeight:activeNav===it.id?700:500,color:activeNav===it.id?A.textPri:A.textMuted}}>{it.l}</span>
-              </div>
-            ))}
-            <div onClick={()=>setMaisOpen(v=>!v)} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:3,padding:"4px 10px",cursor:"pointer"}}>
-              <span style={{fontSize:17,lineHeight:"17px",color:maisOpen||["crm","finance","caixa","loyalty","waitlist","reports","config","system"].includes(activeNav)?A.cyan:A.textMuted}}>⋯</span>
-              <span style={{fontSize:9.5,fontWeight:maisOpen?700:500,color:maisOpen?A.textPri:A.textMuted}}>Mais</span>
-            </div>
-          </div>
-        )}
+        </main>
       </div>
-    </>
+      <MobileNav active={activeNav} navigate={navigate} onNew={openBooking} onMore={() => setOverlay("navigation")}/>
+      {overlay === "navigation" && <AdminDialog title="Mais opções" variant="aq-navigation-dialog" onClose={closeOverlay}>
+        <div className="aq-dialog-body"><AdminNavigation active={activeNav} navigate={navigate}/><AdminAccount {...live}/></div>
+      </AdminDialog>}
+      {overlay === "search" && <SearchModal agenda={agenda} onClose={closeOverlay} onNavigate={navigate}/>}
+      {overlay === "notifications" && <NotificationsPanel notifications={notifications} setNotifications={setNotifications} onClose={closeOverlay}/>}
+      {overlay === "booking" && <NewAppointment onClose={closeOverlay} time={bookingTime}/>}
+    </div>
   );
-}
-
-// ─── CÉREBRO · decide entre LOGIN e PAINEL, busca os dados reais ──────────
+}// ─── CÉREBRO · decide entre LOGIN e PAINEL, busca os dados reais ──────────
 function AppShell() {
   useStore(themeStore);
   useStore(adminKeyStore);
