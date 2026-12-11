@@ -1,105 +1,124 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { Card, CardHeader, CardContent, CardDescription } from "./components/ui/card.jsx";
+import "./public-pages.css";
 
-// Página PÚBLICA do barbeiro (sem login) — aberta pelo link /barbeiro?b=<token>.
-// O token é do próprio barbeiro (gerado no backend a partir do id + SITE_TOKEN); o endpoint
-// devolve só os números DELE (faturamento, meta, nível, posição) — nunca os dos colegas.
-const GAS_URL = (import.meta.env && import.meta.env.VITE_GAS_URL) || "";
+// Página pública acessada pelo link próprio do barbeiro.
+const GAS_URL = import.meta.env.VITE_GAS_URL || "";
+const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const months = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" });
 
-const C = {
-  bg: "#0B0B0C", card: "#141416", line: "#2A2A2E",
-  ink: "#F6F1E9", sec: "#B9B2A4", muted: "#7C7668",
-  gold: "#C18A3D", goldSoft: "#E0B775",
-  ouro: "#E0B775", prata: "#C9CDD4", bronze: "#C8894B",
-};
-const money = (n) => "R$ " + (Number(n) || 0).toLocaleString("pt-BR");
-const corNivel = (nv) => nv === "Ouro" ? C.ouro : nv === "Prata" ? C.prata : nv === "Bronze" ? C.bronze : C.muted;
-const getParam = (name) => { try { return new URLSearchParams(window.location.search).get(name) || ""; } catch (e) { return ""; } };
+function periodLabel(period) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return period;
+  return months.format(new Date(period + "-01T12:00:00Z"));
+}
 
 export default function BarberView() {
-  const [data, setData] = useState(null);
-  const [erro, setErro] = useState("");
-  const [loading, setLoading] = useState(true);
+  const token = new URLSearchParams(window.location.search).get("b");
+  const [view, setView] = useState({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    const token = getParam("b");
-    if (!GAS_URL) { setErro("Painel ainda não configurado pela barbearia."); setLoading(false); return; }
-    if (!token) { setErro("Link inválido — peça o link novamente ao dono."); setLoading(false); return; }
-    fetch(GAS_URL + "?action=metaBarbeiro&b=" + encodeURIComponent(token))
-      .then((r) => r.json())
-      .then((j) => { if (j && j.success) setData(j); else setErro("Link inválido ou expirado — peça um novo ao dono."); })
-      .catch(() => setErro("Falha de conexão. Tente de novo em instantes."))
-      .finally(() => setLoading(false));
-  }, []);
+    if (!GAS_URL || !token) return;
+    const request = new AbortController();
+    const params = new URLSearchParams({ action: "metaBarbeiro", b: token });
+    fetch(GAS_URL + "?" + params, { signal: request.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error("Falha de conexão");
+        return response.json();
+      })
+      .then((data) => {
+        if (request.signal.aborted) return;
+        setView(data?.success ? { status: "ready", data } : { status: "invalid" });
+      })
+      .catch(() => { if (!request.signal.aborted) setView({ status: "failed" }); });
+    return () => request.abort();
+  }, [attempt, token]);
 
-  const wrap = { minHeight: "100vh", background: C.bg, color: C.ink, fontFamily: "system-ui,-apple-system,Segoe UI,Roboto,sans-serif", display: "flex", justifyContent: "center", padding: "24px 16px" };
-  const card = { width: "100%", maxWidth: 440, background: C.card, border: `1px solid ${C.line}`, borderRadius: 20, padding: 22 };
-
-  if (loading) return (<div style={wrap}><div style={{ ...card, textAlign: "center", color: C.sec }}>Carregando seu painel…</div></div>);
-  if (erro || !data) return (<div style={wrap}><div style={{ ...card, textAlign: "center" }}><div style={{ fontSize: 32, marginBottom: 8 }}>🔒</div><div style={{ color: C.sec, fontSize: 14 }}>{erro || "Não foi possível carregar."}</div></div></div>);
-
-  const pctBar = Math.min(100, Number(data.pct) || 0);
-  const prox = data.proximoNivel;
-  const niveis = Array.isArray(data.niveis) ? data.niveis : [];
-  const premios = data.premios || {};
+  const status = !GAS_URL ? "unconfigured" : !token ? "invalid" : view.status;
+  const data = view.data;
+  const states = {
+    unconfigured: ["Painel indisponível", "A barbearia ainda não configurou este painel."],
+    invalid: ["Link indisponível", "Peça um novo link à administração da barbearia."],
+    loading: ["Carregando seu painel", "Buscando o resultado do mês."],
+    failed: ["Falha de conexão", "Não foi possível carregar o resultado do mês."],
+  };
 
   return (
-    <div style={wrap}>
-      <div style={card}>
-        <div style={{ textAlign: "center", color: C.muted, fontSize: 11, letterSpacing: "0.14em", textTransform: "uppercase" }}>{data.barbearia} · Painel do barbeiro</div>
-        <div style={{ textAlign: "center", fontSize: 24, fontWeight: 700, marginTop: 6 }}>{data.barbeiro}</div>
-        <div style={{ textAlign: "center", color: C.muted, fontSize: 12, marginTop: 2 }}>Mês {data.mes}</div>
-
-        {data.nivel ? (
-          <div style={{ textAlign: "center", marginTop: 14 }}>
-            <span style={{ display: "inline-block", border: `1px solid ${corNivel(data.nivel)}`, color: corNivel(data.nivel), borderRadius: 999, padding: "4px 14px", fontSize: 13, fontWeight: 700, letterSpacing: "0.05em" }}>NÍVEL {String(data.nivel).toUpperCase()}</span>
+    <main className="aq-barber" aria-busy={status === "loading"}>
+      <div className="aq-barber-inner">
+        <header className="aq-barber-header">
+          <div className="aq-barber-brand">
+            <img src="/logo-a.png" alt="" width="44" height="44" />
+            <div><strong>{data?.barbearia || "AQUINO"}</strong><span>Painel do barbeiro</span></div>
           </div>
-        ) : null}
-
-        <div style={{ marginTop: 20 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
-            <span style={{ fontSize: 26, fontWeight: 700, color: C.goldSoft }}>{money(data.faturado)}</span>
-            <span style={{ fontSize: 13, color: C.sec }}>{data.meta ? "de " + money(data.meta) : "sem meta"}</span>
-          </div>
-          <div style={{ height: 12, background: "#000", border: `1px solid ${C.line}`, borderRadius: 999, overflow: "hidden" }}>
-            <div style={{ height: "100%", width: pctBar + "%", background: `linear-gradient(90deg,${C.gold},${C.goldSoft})`, borderRadius: 999 }} />
-          </div>
-          <div style={{ textAlign: "right", fontSize: 12, color: C.sec, marginTop: 4 }}>{data.pct}% da meta</div>
-        </div>
-
-        <div style={{ background: "#000", border: `1px solid ${C.line}`, borderRadius: 12, padding: "12px 14px", marginTop: 16, fontSize: 14, color: C.ink, textAlign: "center" }}>{data.mensagem}</div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 16 }}>
-          <Stat label="Atendimentos" value={data.atendimentos} />
-          <Stat label="Posição" value={"#" + data.posicao + " de " + data.totalBarbeiros} />
-        </div>
-
-        {prox ? (
-          <div style={{ textAlign: "center", marginTop: 16, fontSize: 13, color: C.sec }}>Faltam <b style={{ color: C.goldSoft }}>{money(prox.faltaR)}</b> para o <b style={{ color: corNivel(prox.nome) }}>{prox.nome}</b></div>
-        ) : null}
-
-        {niveis.length > 0 && (
-          <div style={{ marginTop: 18, borderTop: `1px solid ${C.line}`, paddingTop: 14 }}>
-            <div style={{ color: C.muted, fontSize: 11, letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 8 }}>Níveis e prêmios</div>
-            {niveis.slice().sort((a, b) => (a.pct || 0) - (b.pct || 0)).map((n) => (
-              <div key={n.nome} style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "4px 0" }}>
-                <span><b style={{ color: corNivel(n.nome) }}>{n.nome}</b> <span style={{ color: C.muted }}>· {n.pct}%</span></span>
-                <span style={{ color: C.sec }}>{premios[n.nome] || "—"}</span>
-              </div>
-            ))}
-          </div>
+          {status === "ready" && <span className="aq-barber-period">{periodLabel(data.mes)}</span>}
+        </header>
+        {status === "ready" ? <BarberSummary data={data} /> : (
+          <Card className="aq-barber-state" role="status">
+            <CardHeader>
+              <h1>{states[status][0]}</h1>
+              <CardDescription>{states[status][1]}</CardDescription>
+            </CardHeader>
+            {status === "failed" && <CardContent>
+              <button type="button" className="aq-barber-retry" onClick={() => {
+                setView({ status: "loading" });
+                setAttempt((value) => value + 1);
+              }}>Tentar novamente</button>
+            </CardContent>}
+          </Card>
         )}
-
-        <div style={{ textAlign: "center", color: C.muted, fontSize: 10.5, marginTop: 18 }}>Atualiza sozinho conforme os atendimentos são concluídos.</div>
       </div>
-    </div>
+    </main>
   );
 }
 
-function Stat({ label, value }) {
+function BarberSummary({ data }) {
+  const pct = Number(data.pct) || 0;
+  const levels = Array.isArray(data.niveis) ? [...data.niveis].sort((a, b) => a.pct - b.pct) : [];
   return (
-    <div style={{ background: "#000", border: `1px solid ${C.line}`, borderRadius: 12, padding: "10px 12px", textAlign: "center" }}>
-      <div style={{ fontSize: 18, fontWeight: 700, color: C.ink }}>{value}</div>
-      <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>{label}</div>
-    </div>
+    <>
+      <h1 className="aq-barber-name">{data.barbeiro}</h1>
+      <div className="aq-barber-grid">
+        <Card>
+          <CardHeader>
+            <h2>Faturamento do mês</h2>
+            {data.nivel && <span className="aq-barber-level">Nível {data.nivel}</span>}
+          </CardHeader>
+          <CardContent>
+            <div className="aq-barber-revenue">
+              <strong>{currency.format(data.faturado)}</strong>
+              <span>{data.meta ? "Meta de " + currency.format(data.meta) : "Meta ainda não definida"}</span>
+            </div>
+            {data.meta > 0 && <div className="aq-barber-progress">
+              <progress aria-label="Progresso da meta do mês" max="100" value={Math.min(100, Math.max(0, pct))} />
+              <span>{pct}% da meta</span>
+            </div>}
+            <dl className="aq-barber-stats">
+              <div><dt>Atendimentos</dt><dd>{data.atendimentos}</dd></div>
+              <div><dt>Posição</dt><dd>{data.posicao}ª de {data.totalBarbeiros}</dd></div>
+            </dl>
+            {data.mensagem && <p className="aq-barber-message">{data.mensagem}</p>}
+          </CardContent>
+        </Card>
+        {levels.length > 0 && <Card>
+          <CardHeader>
+            <h2>Níveis e prêmios</h2>
+          </CardHeader>
+          <CardContent>
+            <ul className="aq-barber-levels">
+              {levels.map((level) => (
+                <li key={level.nome} data-current={level.nome === data.nivel || undefined}>
+                  <span><strong>{level.nome}</strong><small>{level.pct}% da meta</small></span>
+                  <span>{data.premios?.[level.nome] || "—"}</span>
+                </li>
+              ))}
+            </ul>
+            {data.proximoNivel && <p className="aq-barber-next">
+              Faltam <strong>{currency.format(data.proximoNivel.faltaR)}</strong> para o nível {data.proximoNivel.nome}.
+            </p>}
+          </CardContent>
+        </Card>}
+      </div>
+    </>
   );
 }

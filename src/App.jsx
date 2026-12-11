@@ -4,6 +4,7 @@ import "./clientes-page.css";
 import "./loyalty-page.css";
 import "./crm-page.css";
 import "./system-page.css";
+import "./business-pages.css";
 import {
   Card as ShadcnCard,
   CardAction as ShadcnCardAction,
@@ -414,9 +415,11 @@ const exportPDF = (titulo, headers, rows) => {
   try {
     const w = window.open("", "_blank", "width=820,height=900");
     if (!w) return false;
-    const th = headers.map(h => `<th>${h}</th>`).join("");
-    const tr = rows.map(r => `<tr>${r.map(c => `<td>${c ?? ""}</td>`).join("")}</tr>`).join("");
-    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${titulo}</title>
+    const text = value => String(value ?? "").replace(/[&<>"']/g, char =>
+      ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[char]);
+    const th = headers.map(h => `<th>${text(h)}</th>`).join("");
+    const tr = rows.map(r => `<tr>${r.map(c => `<td>${text(c)}</td>`).join("")}</tr>`).join("");
+    w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${text(titulo)}</title>
       <style>
         *{font-family:'DM Sans',system-ui,sans-serif;color:#1a1a1a}
         body{padding:32px}
@@ -427,7 +430,7 @@ const exportPDF = (titulo, headers, rows) => {
         td{padding:8px 6px;border-bottom:1px solid #eee}
         tr:nth-child(even) td{background:#fafafa}
       </style></head><body>
-      <h1>${titulo}</h1>
+      <h1>${text(titulo)}</h1>
       <div class="sub">AQUINO Barbearia & Estética · gerado em ${new Date().toLocaleString("pt-BR")}</div>
       <table><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table>
       <script>window.onload=()=>{window.print();}<\/script>
@@ -1719,136 +1722,159 @@ const MetricasReais = () => {
 };
 
 // ─── FINANCEIRO PAGE (v7: gráfico de barras interativo com tooltip) ────────
-const FinanceiroPage = () => {
-  const { semana, mes, servicos } = DB.financeiro;
-  const max = Math.max(...semana.valores);
-  const [hoverBar, setHoverBar] = useState(null);
-  // F.7: métricas reais (receita/ticket/atendimentos do período) p/ os cards e metas — fallback p/ demo.
-  const adminKey = useStore(adminKeyStore);
-  const [dreReal, setDreReal] = useState(null);
+const formatMonth = (month) => {
+  const [year, number] = String(month || "").split("-").map(Number);
+  return year && number >= 1 && number <= 12
+    ? new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date(year, number - 1, 1))
+    : "Mês atual";
+};
+
+const useFinancialData = (days) => {
+  const key = useStore(adminKeyStore);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState({ metrics: null, month: null, pending: ENV.hasBackend, errors: [] });
   useEffect(() => {
-    if (!ENV.hasBackend || !adminKey) { setDreReal(null); return; }
-    let vivo = true;
-    api.metricas(adminKey, 30).then(r => { if (vivo && r && r.success && r.dre) setDreReal(r.dre); }).catch(()=>{});
-    return () => { vivo = false; };
-  }, [adminKey]);
-  const brlK = (v)=>"R$ "+Number(v||0).toLocaleString("pt-BR");
-  const hojeFat = (DB.financeiro.hoje && DB.financeiro.hoje.faturado) || 0;
-  const hojeMeta = (DB.financeiro.hoje && DB.financeiro.hoje.meta) || 600;
-  const fatMes   = dreReal ? dreReal.receita : mes.faturado;
-  const ticketV  = dreReal ? dreReal.ticketMedio : mes.ticket;
-  const atendMes = dreReal ? dreReal.atendimentos : 218;
+    if (!ENV.hasBackend) return;
+    let active = true;
+    setResult(current => ({ ...current, pending: true, errors: [] }));
+    const requests = [
+      ["metrics", "indicadores", api.metricas(key, days)],
+      ["month", "resumo mensal", api.resumoMensal(key)],
+    ];
+    Promise.allSettled(requests.map(request => request[2])).then(responses => {
+      if (!active) return;
+      const updates = { pending: false, errors: [] };
+      responses.forEach((response, index) => {
+        const [field, label] = requests[index];
+        if (response.status === "fulfilled" && response.value?.success === true) updates[field] = response.value;
+        else updates.errors.push(label);
+      });
+      setResult(current => ({ ...current, ...updates }));
+    });
+    return () => { active = false; };
+  }, [key, days, attempt]);
+  return { ...result, retry: () => setAttempt(value => value + 1) };
+};
+
+const BusinessPanel = ({ title, description, action, className = "", children }) => (
+  <ShadcnCard className={`aq-business-panel ${className}`}>
+    <ShadcnCardHeader className="aq-business-card-head">
+      <div className="aq-shadcn-card-heading">
+        <h2>{title}</h2>
+        {description && <ShadcnCardDescription>{description}</ShadcnCardDescription>}
+      </div>
+      {action}
+    </ShadcnCardHeader>
+    <ShadcnCardContent>{children}</ShadcnCardContent>
+  </ShadcnCard>
+);
+
+const BusinessMetrics = ({ items, label }) => (
+  <dl className="aq-business-metrics" aria-label={label}>
+    {items.map(({ label: name, value, detail }, index) => (
+      <div key={name} data-lead={index === 0}>
+        <dt>{name}</dt><dd>{value ?? "—"}</dd>
+        {detail && <dd className="aq-business-metric-detail">{detail}</dd>}
+      </div>
+    ))}
+  </dl>
+);
+
+const BusinessLoadState = ({ pending, errors, retry }) => (
+  pending ? <p className="aq-business-note" role="status">Consultando o servidor…</p>
+    : errors.length > 0 && <div className="aq-business-note aq-business-notice" role="alert">
+      <span>Não foi possível atualizar {errors.join(" e ")}.</span>
+      <button type="button" className="aq-btn" onClick={retry}>Tentar novamente</button>
+    </div>
+);
+
+const WeeklyRevenue = ({ entries, period }) => {
+  const [active, setActive] = useState(null);
+  const maximum = Math.max(1, ...entries.map(entry => entry.value));
+  const selected = entries.find(entry => entry.label === active) ?? entries.at(-1);
+  return (
+    <BusinessPanel title="Faturamento por dia" description={period}>
+      {!selected ? <p className="aq-business-note">Série diária indisponível.</p> : <>
+        <div className="aq-weekly-readout" aria-live="polite">
+          <span>{selected.label}</span><strong>{moneyBRL.format(selected.value)}</strong>
+        </div>
+        <div className="aq-weekly-plot" role="group" aria-label="Faturamento diário">
+          {entries.map(({ label, value }) => (
+            <button type="button" key={label} className="aq-weekly-day" aria-pressed={label === selected.label}
+              aria-label={`${label}, ${moneyBRL.format(value)}`}
+              onFocus={() => setActive(label)} onClick={() => setActive(label)}>
+              <span className="aq-weekly-track" aria-hidden="true">
+                <span className="aq-weekly-fill" style={{ height: `${(value / maximum) * 100}%` }}/>
+              </span>
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      </>}
+    </BusinessPanel>
+  );
+};
+
+const FinanceiroPage = () => {
+  const connected = ENV.hasBackend;
+  const { semana, mes, servicos, hoje } = MOCK_DB.financeiro;
+  const { metrics, month, pending, errors, retry } = useFinancialData(7);
+  const monthlyPeriod = connected ? formatMonth(month?.mes) : "Maio de 2026 · demonstração";
+  const lastSeven = connected
+    ? (metrics?.serie || []).slice(-7).map(day => ({ label: day.dataBR, value: Math.max(0, Number(day.faturamento) || 0) }))
+    : semana.dias.map((label, index) => ({ label, value: semana.valores[index] }));
+  const mix = connected ? (metrics?.receitaServico || []).map(item => ({ nome:item.servico, qtd:item.qtd, valor:item.receita })) : servicos;
+  const topRevenue = Math.max(1, ...mix.map(item => Number(item.valor) || 0));
+  const monthRevenue = connected ? month?.faturamento : mes.faturado;
+  const ticket = connected ? month?.ticket : mes.ticket;
+  const money = value => value == null ? "—" : moneyBRL.format(value);
+  const goals = [
+    { label:"Faturamento", value:mes.faturado, target:mes.meta, format:money },
+    { label:"Atendimentos", value:218, target:260, format:value => value.toLocaleString("pt-BR") },
+    { label:"Novos clientes", value:14, target:20, format:value => value.toLocaleString("pt-BR") },
+  ];
 
   return (
-    <div style={{display:"flex",flexDirection:"column",gap:S.lg}}>
-      <div style={{display:"flex",gap:S.md}}>
-        {[
-          {l:"Faturado hoje",v:brlK(hojeFat),sub:`Meta ${brlK(hojeMeta)}`,c:A.blue,prog:Math.min(100,Math.round(hojeFat/hojeMeta*100))},
-          {l:"Faturado no mês",v:brlK(fatMes),sub:`Meta ${brlK(mes.meta||14000)}`,c:A.green,prog:Math.min(100,Math.round(fatMes/((mes.meta)||14000)*100))},
-          {l:"Ticket médio",v:`R$ ${ticketV}`,sub:dreReal?"Real · últimos 30 dias":"Por atendimento",c:A.cyan,prog:null},
-          {l:"Recorrência",v:`${mes.recorrencia}%`,sub:"Clientes que voltaram",c:A.purple,prog:null},
-        ].map((st,i)=>(
-          <Card key={i} style={{flex:1}}>
-            <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:4}}>{st.l}</div>
-            <div style={{color:st.c,fontSize:20,fontWeight:800,fontFamily:SHARED.fontMono,marginBottom:4}}>{st.v}</div>
-            <div style={{color:A.textSec,fontSize:9,marginBottom:st.prog?6:0}}>{st.sub}</div>
-            {st.prog&&<MiniBar pct={st.prog} color={st.c}/>}
-          </Card>
-        ))}
-      </div>
-
-      {/* v7: gráfico de barras interativo com hover + tooltip */}
-      <Card>
-        <SectionHead title="Faturamento — Semana" sub="Seg–Sáb · Valores em R$"/>
-        <div style={{display:"flex",alignItems:"flex-end",gap:8,height:120,position:"relative"}}>
-          {semana.dias.map((d,i)=>{
-            const v=semana.valores[i];
-            const pct=(v/max)*100;
-            const isToday=i===5;
-            const isHover=hoverBar===i;
-            return (
-              <div key={d}
-                onMouseEnter={()=>setHoverBar(i)}
-                onMouseLeave={()=>setHoverBar(null)}
-                style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:5,cursor:"default",position:"relative"}}
-              >
-                {/* Tooltip */}
-                {isHover&&(
-                  <div style={{
-                    position:"absolute",bottom:"100%",left:"50%",transform:"translateX(-50%)",
-                    background:A.bg4, border:`1px solid ${A.borderHi}`,
-                    borderRadius:R.md, padding:"5px 9px", marginBottom:6,
-                    zIndex:10, whiteSpace:"nowrap",
-                    boxShadow:"0 4px 12px #00000066",
-                    animation:`fadeUp 120ms both`,
-                  }}>
-                    <div style={{color:A.textPri,fontSize:11,fontWeight:700,fontFamily:SHARED.fontMono}}>R$ {v}</div>
-                    <div style={{color:A.textMuted,fontSize:9,textAlign:"center"}}>{d}</div>
-                  </div>
-                )}
-                <div style={{
-                  width:"100%",
-                  height:`${pct}%`,
-                  minHeight:4,
-                  background:isToday
-                    ? `linear-gradient(to top, ${A.blue}, ${A.cyan})`
-                    : isHover
-                      ? `${A.blue}88`
-                      : `${A.blue}30`,
-                  border:`1px solid ${isToday?A.blue:isHover?A.blue+"60":A.blue+"20"}`,
-                  borderRadius:`${R.sm}px ${R.sm}px 0 0`,
-                  transition:`all ${M.micro}`,
-                  boxShadow:isToday?`0 0 10px ${A.blue}44`:"none",
-                }}/>
-                <span style={{
-                  color:isToday?A.cyan:isHover?A.textSec:A.textMuted,
-                  fontSize:9,fontFamily:SHARED.fontMono,fontWeight:isToday?700:400,
-                }}>{d}</span>
-              </div>
-            );
-          })}
-        </div>
-      </Card>
-
-      <div style={{display:"flex",gap:S.md}}>
-        <Card style={{flex:1}}>
-          <SectionHead title="Mix de Serviços" sub="Maio 2026 · Receita por categoria"/>
-          {servicos.map((sv,i)=>(
-            <div key={i} style={{marginBottom:S.md}}>
-              <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
-                <span style={{color:A.textPri,fontSize:11,fontWeight:600}}>{sv.nome}</span>
-                <div style={{display:"flex",gap:S.sm,alignItems:"center"}}>
-                  <span style={{color:A.textSec,fontSize:10}}>{sv.qtd}x</span>
-                  <span style={{color:A.green,fontSize:11,fontFamily:SHARED.fontMono}}>R$ {sv.valor}</span>
-                </div>
-              </div>
-              <MiniBar pct={sv.pct} color={[A.blue,A.cyan,A.purple,A.amber][i]} delay={`${i*80}ms`}/>
-            </div>
-          ))}
-        </Card>
-        <Card style={{flex:1}}>
-          <SectionHead title="Metas — Maio" sub="Progresso em tempo real"/>
-          {[
-            {l:"Faturamento",atual:fatMes,meta:(mes.meta||14000),c:A.blue},
-            {l:"Atendimentos",atual:atendMes,meta:260,c:A.cyan},
-            {l:"Novos clientes",atual:14,meta:20,c:A.green},
-          ].map((g,i)=>{
-            const pct=Math.round((g.atual/g.meta)*100);
-            return (
-              <div key={i} style={{marginBottom:S.md}}>
-                <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
-                  <span style={{color:A.textSec,fontSize:10}}>{g.l}</span>
-                  <span style={{color:g.c,fontSize:10,fontFamily:SHARED.fontMono}}>{pct}%</span>
-                </div>
-                <MiniBar pct={pct} color={g.c} delay={`${i*100}ms`}/>
-                <div style={{display:"flex",justifyContent:"space-between",marginTop:3}}>
-                  <span style={{color:A.textMuted,fontSize:8.5}}>{g.atual.toLocaleString("pt-BR")}</span>
-                  <span style={{color:A.textMuted,fontSize:8.5}}>meta {g.meta.toLocaleString("pt-BR")}</span>
-                </div>
-              </div>
-            );
-          })}
-        </Card>
+    <div className="aq-page aq-business">
+      <header className="aq-page-head"><div>
+        <h1>Financeiro</h1>
+        <p>{connected ? "Receita de atendimentos e desempenho por serviço." : "Dados de demonstração · receita de atendimentos e desempenho por serviço."}</p>
+      </div></header>
+      <BusinessMetrics label="Indicadores financeiros" items={[
+        { label:"Faturado no mês", value:money(monthRevenue), detail:monthlyPeriod },
+        { label:"Faturado hoje", value:money(connected ? lastSeven.at(-1)?.value : hoje.faturado), detail:connected ? "Último dia da série" : "Dia de exemplo" },
+        { label:"Ticket médio", value:money(ticket), detail:monthlyPeriod },
+        { label:"Recorrência", value:connected ? "—" : `${mes.recorrencia}%`, detail:connected ? "Indicador não fornecido pelo servidor" : monthlyPeriod },
+      ]}/>
+      <BusinessLoadState pending={pending} errors={errors} retry={retry}/>
+      <WeeklyRevenue entries={lastSeven} period={connected ? "Últimos 7 dias, incluindo hoje" : "Segunda a sábado · semana de exemplo"}/>
+      <div className="aq-business-columns">
+        <BusinessPanel title="Mix de serviços" description={connected ? "Histórico de atendimentos disponível no servidor" : monthlyPeriod}>
+          {mix.length ? <ul className="aq-business-bars">
+            {mix.map(item => (
+              <li key={item.nome}>
+                <div><strong>{item.nome}</strong><small>{item.qtd} {item.qtd === 1 ? "atendimento" : "atendimentos"}</small></div>
+                <strong>{money(item.valor)}</strong>
+                <progress value={Math.max(0, Number(item.valor) || 0)} max={topRevenue} aria-label={`Receita relativa de ${item.nome}`}/>
+              </li>
+            ))}
+          </ul> : <p className="aq-business-note">{metrics ? "Nenhum serviço registrado no histórico." : "Receita por serviço indisponível."}</p>}
+        </BusinessPanel>
+        {connected ? <BusinessPanel title="Resumo mensal" description={monthlyPeriod}>
+          {month ? <dl className="aq-business-facts">
+            <div><dt>Atendimentos</dt><dd>{month.atendimentos}</dd></div>
+            <div><dt>Faltas</dt><dd>{month.faltas}</dd></div>
+            <div><dt>Cancelamentos</dt><dd>{month.cancelados}</dd></div>
+          </dl> : <p className="aq-business-note">Resumo mensal indisponível.</p>}
+        </BusinessPanel> : <BusinessPanel title="Metas do mês" description={monthlyPeriod}>
+          <ul className="aq-business-bars">
+            {goals.map(({ label, value, target, format }) => <li key={label}>
+              <div><strong>{label}</strong><small>{format(value)} de {format(target)}</small></div>
+              <strong>{Math.round(value / target * 100)}%</strong>
+              <progress value={Math.min(target, value)} max={target} aria-label={label}/>
+            </li>)}
+          </ul>
+        </BusinessPanel>}
       </div>
     </div>
   );
@@ -2934,362 +2960,361 @@ const CRMPage = () => {
 };
 
 // ─── CAIXA · COMANDA · CUPONS (v6 — ERP) ───────────────────────────────────
-const Modal = ({ onClose, children, width=460 }) => (
-  <div onClick={()=>onClose&&onClose()} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000,padding:S.lg}}>
-    <div onClick={e=>e.stopPropagation()} style={{width:"100%",maxWidth:width,maxHeight:"90vh",overflowY:"auto"}}>
-      <Card>{children}</Card>
-    </div>
-  </div>
+const cashMethods = [["dinheiro", "Dinheiro"], ["pix", "Pix"], ["credito", "Crédito"], ["debito", "Débito"]];
+const blankPayments = () => ({ dinheiro:"", pix:"", credito:"", debito:"" });
+const blankCoupon = () => ({ codigo:"", tipo:"percent", valor:"", validade:"", usoMax:"", ativo:true });
+const cashAmount = value => Number(value) || 0;
+const cashTotal = (items, discount) => Math.max(0, Math.round((items.reduce((sum, item) =>
+  sum + cashAmount(item.preco) * (Number(item.qtd) || 1), 0) - cashAmount(discount)) * 100) / 100);
+const paymentLabel = payment => {
+  if (!payment) return "";
+  let parts = payment;
+  if (typeof parts === "string" && parts.startsWith("{")) {
+    try { parts = JSON.parse(parts); } catch { return payment; }
+  }
+  if (typeof parts !== "object") return cashMethods.find(([id]) => id === parts)?.[1] || (parts === "fiado" ? "Fiado" : parts);
+  return Object.entries(parts).map(([id, value]) => `${cashMethods.find(([key]) => id === key)?.[1] || id} ${moneyBRL.format(cashAmount(value))}`).join(" · ");
+};
+
+const CashInput = ({ label, type = "text", amount = false, ...props }) => (
+  <label className="aq-cash-field"><span>{label}</span>
+    <input className="aq-input" type={amount ? "number" : type} {...(amount ? { min:0, step:"0.01", inputMode:"decimal" } : {})} {...props}/>
+  </label>
 );
+
+const CashDialog = ({ title, description, busy, error, onClose, onSubmit, submitLabel, children, summary, extraAction, wide }) => (
+  <AdminDialog title={title} onClose={onClose} busy={busy} variant={`aq-cash-dialog${wide ? " aq-cash-dialog-wide" : ""}`}>
+    <form className="aq-cash-form" onSubmit={event => { event.preventDefault(); if (!wide) onSubmit(); }}>
+      <div className="aq-dialog-body aq-cash-scroll">
+        <fieldset className="aq-cash-body" disabled={busy}>
+          {description && <p className="aq-business-note">{description}</p>}
+          {children}
+        </fieldset>
+      </div>
+      <footer className="aq-dialog-footer aq-cash-footer">
+        {summary}
+        {error && <p className="aq-form-error" role="alert">{error}</p>}
+        <div>
+          {extraAction}
+          <button type={wide ? "button" : "submit"} className="aq-btn aq-primary" disabled={busy}
+            onClick={wide ? event => { if (event.currentTarget.form.reportValidity()) onSubmit(); } : undefined}
+          >{busy ? "Salvando…" : submitLabel}</button>
+        </div>
+      </footer>
+    </form>
+  </AdminDialog>
+);
+
 const CaixaPage = () => {
   const toast = useToast();
   const conf = useStore(configStore) || DEFAULT_CONFIG;
-  const key = () => adminKeyStore.get();
-  const [caixa, setCaixa] = useState(null);
-  const [comandas, setComandas] = useState([]);
-  const [cupons, setCupons] = useState([]);
+  const key = useStore(adminKeyStore);
+  const [cash, setCash] = useState(null);
+  const [orders, setOrders] = useState([]);
+  const [coupons, setCoupons] = useState(null);
+  const [commission, setCommission] = useState(null);
+  const [debts, setDebts] = useState(null);
+  const [pending, setPending] = useState(ENV.hasBackend);
+  const [loadError, setLoadError] = useState("");
+  const [auxErrors, setAuxErrors] = useState([]);
+  const [debtState, setDebtState] = useState("idle");
+  const [dialog, setDialog] = useState(null);
+  const [draft, setDraft] = useState({});
+  const [order, setOrder] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [abrirOpen, setAbrirOpen] = useState(false); const [vAbertura, setVAbertura] = useState("");
-  const [sangriaOpen, setSangriaOpen] = useState(false); const [sangVal, setSangVal] = useState(""); const [sangMot, setSangMot] = useState("");
-  const [fecharOpen, setFecharOpen] = useState(false); const [vFech, setVFech] = useState("");
-  const [novoNome, setNovoNome] = useState(""); const [novoTel, setNovoTel] = useState("");
-  const [comissao, setComissao] = useState(null);
-  const [cmOpen, setCmOpen] = useState(false); const [cmAtual, setCmAtual] = useState(null);
-  const [cmItens, setCmItens] = useState([]); const [cmDesc, setCmDesc] = useState(0);
-  const [cmCupom, setCmCupom] = useState(""); const [cmPag, setCmPag] = useState({ dinheiro:"", pix:"", credito:"", debito:"" });
-  const [cmGorjeta, setCmGorjeta] = useState(""); const [cmFiado, setCmFiado] = useState(false); const [addProdId, setAddProdId] = useState(""); const [fiados, setFiados] = useState(null);
-  const [addServId, setAddServId] = useState(""); const [freeNome, setFreeNome] = useState(""); const [freePreco, setFreePreco] = useState("");
-  const [cupOpen, setCupOpen] = useState(false);
-  const [cupForm, setCupForm] = useState({ codigo:"", tipo:"percent", valor:"", validade:"", usoMax:"", ativo:true });
+  const [error, setError] = useState("");
+  const [couponFeedback, setCouponFeedback] = useState("");
+  const [draftItem, setDraftItem] = useState({ name:"", price:"" });
+  const submitting = useRef(false);
+  const request = useRef(0);
+  const debtRequest = useRef(0);
 
-  const semBackend = !ENV.hasBackend;
-  const totalComanda = (itens, desc) => Math.max(0, (itens||[]).reduce((s,it)=>s+(Number(it.preco)||0)*(Number(it.qtd)||1),0) - (Number(desc)||0));
-  const recarregar = async () => {
-    if (semBackend) return;
+  const refresh = useCallback(async () => {
+    if (!ENV.hasBackend) return;
+    const id = ++request.current;
+    setPending(true);
+    setLoadError("");
+    setAuxErrors([]);
+    const updates = await Promise.allSettled([api.caixaStatus(key), api.cupomListar(key), api.comissao(key, "")]);
+    if (id !== request.current) return;
+    const [state, couponList, commissionList] = updates.map(item => item.status === "fulfilled" ? item.value : null);
+    if (state?.success && typeof state.aberto === "boolean" && (!state.aberto || state.caixa)) {
+      setCash(state.aberto ? state.caixa : null);
+      setOrders(state.aberto ? state.comandas || [] : []);
+    } else setLoadError("Não foi possível consultar o caixa. Atualize antes de realizar outra operação.");
+    if (couponList?.success) setCoupons(couponList.cupons || []);
+    if (commissionList?.success) setCommission(commissionList);
+    setAuxErrors([!couponList?.success && "cupons", !commissionList?.success && "comissões"].filter(Boolean));
+    setPending(false);
+  }, [key]);
+
+  useEffect(() => {
+    void refresh();
+    return () => { request.current += 1; debtRequest.current += 1; };
+  }, [refresh]);
+
+  const loadDebts = async () => {
+    const id = ++debtRequest.current;
+    setDebtState("loading");
     try {
-      const r = await api.caixaStatus(key());
-      if (r && r.aberto) { setCaixa(r.caixa); setComandas(r.comandas||[]); } else { setCaixa(null); setComandas([]); }
-      const rc = await api.cupomListar(key()); if (rc && rc.cupons) setCupons(rc.cupons);
-      const rcom = await api.comissao(key(), ""); if (rcom && rcom.success) setComissao(rcom);
-    } catch(e){}
-  };
-  useEffect(()=>{ recarregar(); }, []);
-
-  const fazerAbrir = async () => {
-    if (semBackend) { toast("Conecte o backend p/ usar o caixa", A.amber, "warning"); return; }
-    setBusy(true); const r = await api.caixaAbrir(key(), Number(vAbertura)||0); setBusy(false);
-    if (r && r.success) { toast("Caixa aberto ✓", A.green, "check"); setAbrirOpen(false); setVAbertura(""); recarregar(); }
-    else toast((r&&r.error)||"Não foi possível abrir", A.amber, "warning");
-  };
-  const fazerSangria = async () => {
-    setBusy(true); const r = await api.caixaSangria(key(), Number(sangVal)||0, sangMot); setBusy(false);
-    if (r && r.success) { toast("Sangria registrada ✓", A.green, "check"); setSangriaOpen(false); setSangVal(""); setSangMot(""); recarregar(); }
-    else toast((r&&r.error)||"Não foi possível registrar", A.amber, "warning");
-  };
-  const fazerFechar = async () => {
-    setBusy(true); const r = await api.caixaFechar(key(), Number(vFech)||0); setBusy(false);
-    if (r && r.success) { toast(`Caixa fechado · vendas R$ ${Number(r.vendas||0).toFixed(2)} · diferença R$ ${Number(r.diferenca||0).toFixed(2)}`, A.green, "check"); setFecharOpen(false); setVFech(""); recarregar(); }
-    else toast((r&&r.error)||"Não foi possível fechar", A.amber, "warning");
-  };
-  const abrirComanda = (c) => { setCmAtual(c); setCmItens(c.itens||[]); setCmDesc(c.desconto||0); setCmCupom(""); setCmPag({ dinheiro:"", pix:"", credito:"", debito:"" }); setAddServId(""); setFreeNome(""); setFreePreco(""); setCmGorjeta(""); setCmFiado(false); setAddProdId(""); setCmOpen(true); };
-  const addProduto = () => { const p=(conf.produtos||[]).find(x=>String(x.id)===String(addProdId)); if(!p) return; setCmItens(prev=>[...prev,{nome:p.nome,preco:Number(p.preco)||0,qtd:1,produtoId:p.id}]); setAddProdId(""); };
-  const carregarFiados = async () => { if(!ENV.hasBackend){ toast("Conecte o backend p/ ver fiados", A.amber, "warning"); return; } const r = await api.fiadoListar(key()); if(r&&r.success) setFiados(r); };
-  const quitarFiado = async (comandaId) => { const r = await api.fiadoQuitar(key(), comandaId, "dinheiro"); if(r&&r.success){ toast("Fiado quitado ✓", A.green, "check"); carregarFiados(); recarregar(); } else toast((r&&r.error)||"Não foi possível quitar", A.amber, "warning"); };
-  const novaComanda = async () => {
-    if (!novoNome.trim() && !novoTel.trim()) { toast("Informe o nome (ou telefone) do cliente", A.amber, "warning"); return; }
-    setBusy(true); const r = await api.comandaCriar(key(), novoTel.trim(), novoNome.trim()); setBusy(false);
-    if (r && r.success) { setNovoNome(""); setNovoTel(""); await recarregar(); abrirComanda({ id:r.id, nome:r.nome||novoNome.trim()||"Cliente", itens:[], desconto:0, total:0, status:"aberta" }); }
-    else toast((r&&r.error)||"Não foi possível criar a comanda", A.amber, "warning");
-  };
-  const addServico = () => { const sv=(conf.servicos||[]).find(s=>String(s.id)===String(addServId)); if(!sv) return; setCmItens(p=>[...p,{nome:sv.nome,preco:Number(sv.preco)||0,qtd:1}]); setAddServId(""); };
-  const addFree = () => { if(!freeNome.trim()||!(Number(freePreco)>0)){ toast("Nome e preço do item", A.amber, "warning"); return; } setCmItens(p=>[...p,{nome:freeNome.trim(),preco:Number(freePreco)||0,qtd:1}]); setFreeNome(""); setFreePreco(""); };
-  const setQtd = (i,delta) => setCmItens(p=>p.map((it,idx)=>idx===i?{...it,qtd:Math.max(1,(Number(it.qtd)||1)+delta)}:it));
-  const removeItem = (i) => setCmItens(p=>p.filter((_,idx)=>idx!==i));
-  const aplicarCupom = async () => {
-    if (!cmCupom.trim()) return;
-    const r = await api.cupomValidar(key(), cmCupom.trim(), totalComanda(cmItens,0));
-    if (r && r.success) { setCmDesc(r.desconto); toast(`Cupom ${r.codigo}: -R$ ${Number(r.desconto||0).toFixed(2)}`, A.green, "check"); }
-    else toast((r&&r.error)||"Cupom inválido", A.amber, "warning");
-  };
-  const salvarComanda = async () => {
-    if (!cmAtual) return; setBusy(true);
-    const r = await api.comandaAtualizar(key(), cmAtual.id, cmItens, Number(cmDesc)||0); setBusy(false);
-    if (r && r.success) { toast("Comanda salva ✓", A.green, "check"); recarregar(); }
-    else toast((r&&r.error)||"Não foi possível salvar", A.amber, "warning");
-  };
-  const fecharComanda = async () => {
-    if (!cmAtual) return;
-    if (!cmItens.length) { toast("Adicione itens antes de fechar", A.amber, "warning"); return; }
-    if (!cmFiado) {
-      const soma = ["dinheiro","pix","credito","debito"].reduce((s,m)=>s+(Number(cmPag[m])||0),0);
-      if (Math.abs(soma - cmTotal) > 0.01) { toast(`Pagamento (R$ ${soma.toFixed(2)}) não bate com o total (R$ ${cmTotal.toFixed(2)})`, A.amber, "warning"); return; }
+      const result = await api.fiadoListar(key);
+      if (id !== debtRequest.current) return;
+      if (!result?.success) throw new Error();
+      setDebts(result);
+      setDebtState("ready");
+    } catch {
+      if (id === debtRequest.current) setDebtState("error");
     }
-    let pag; if (cmFiado) { pag = "fiado"; } else { pag = {}; ["dinheiro","pix","credito","debito"].forEach(m=>{ const v=Number(cmPag[m])||0; if(v>0) pag[m]=v; }); }
-    setBusy(true);
-    await api.comandaAtualizar(key(), cmAtual.id, cmItens, Number(cmDesc)||0);
-    const cupomUsado = (Number(cmDesc) > 0 && cmCupom) ? cmCupom.trim().toUpperCase() : "";
-    const r = await api.comandaFechar(key(), cmAtual.id, pag, cupomUsado, Number(cmGorjeta)||0, cmFiado); setBusy(false);
-    if (r && r.success) { toast(`Comanda ${cmFiado?"no fiado":"fechada"} · R$ ${Number(r.total||0).toFixed(2)}${r.gorjeta?` · gorjeta R$ ${Number(r.gorjeta).toFixed(2)}`:""}${r.pontosGanhos?` · +${r.pontosGanhos} pts`:""}`, A.green, "check"); setCmOpen(false); recarregar(); }
-    else toast((r&&r.error)||"Não foi possível fechar", A.amber, "warning");
-  };
-  const salvarCupom = async () => {
-    if (!cupForm.codigo.trim()) { toast("Informe o código", A.amber, "warning"); return; }
-    setBusy(true);
-    const r = await api.cupomSalvar(key(), { codigo:cupForm.codigo.trim(), tipo:cupForm.tipo, valor:Number(cupForm.valor)||0, validade:cupForm.validade, usoMax:Number(cupForm.usoMax)||0, ativo:cupForm.ativo });
-    setBusy(false);
-    if (r && r.success) { toast("Cupom salvo ✓", A.green, "check"); setCupOpen(false); setCupForm({ codigo:"", tipo:"percent", valor:"", validade:"", usoMax:"", ativo:true }); recarregar(); }
-    else toast((r&&r.error)||"Não foi possível salvar o cupom", A.amber, "warning");
   };
 
-  const selStyle = {background:A.bg1,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"8px 11px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontAdmin,outline:"none",width:"100%"};
-  const cmTotal = totalComanda(cmItens, cmDesc);
-  const metodos = [["dinheiro","Dinheiro"],["pix","Pix"],["credito","Crédito"],["debito","Débito"]];
-  const pagSoma = metodos.reduce((s,m)=>s+(Number(cmPag[m[0]])||0),0);
-  const fmtPag = (fp) => { if(!fp) return ""; try { const o=typeof fp==="string"?JSON.parse(fp):fp; if(o&&typeof o==="object"){ const L={dinheiro:"Dinheiro",pix:"Pix",credito:"Crédito",debito:"Débito"}; return Object.keys(o).map(k=>`${L[k]||k} R$ ${Number(o[k]).toFixed(2)}`).join(" · "); } } catch(e){} return String(fp); };
+  const openDialog = (type, values = {}) => {
+    setError("");
+    setDraft(values);
+    setDialog(type);
+  };
+  const closeDialog = () => setDialog(null);
+  const getValue = (field) => draft[field] ?? "";
+  const edit = field => event => setDraft(current => ({ ...current, [field]:event.target.value }));
+  const mutate = async (action, onSuccess, fallback, { reload = true } = {}) => {
+    if (submitting.current) return;
+    submitting.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await action();
+      if (result?.success !== true) {
+        setError(result?.error || fallback);
+        return;
+      }
+      await onSuccess(result);
+      if (reload) await refresh();
+    } catch {
+      setError("A conexão foi interrompida. Confira o estado do caixa antes de repetir a operação.");
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
+  };
+  const confirm = (action, message, fallback) => mutate(action, result => {
+    closeDialog();
+    toast(typeof message === "function" ? message(result) : message, A.green, "check");
+  }, fallback);
+
+  const openOrder = item => {
+    setOrder({ ...item, items:item.itens || [], discount:item.desconto || 0, code:"", applied:"", payments:blankPayments(), tip:"", credit:false });
+    setDraftItem({ name:"", price:"" });
+    setCouponFeedback("");
+    openDialog("order");
+  };
+  const patchOrder = changes => setOrder(current => ({ ...current, ...changes }));
+  const setItems = items => {
+    patchOrder({ items, ...(order.applied ? { applied:"", discount:0 } : {}) });
+    if (order.applied) setCouponFeedback("Os itens mudaram. Aplique o cupom novamente.");
+    setError("");
+  };
+  const addCatalogItem = (items, id, inventory = false) => {
+    const item = items.find(entry => String(entry.id) === id && entry.ativo !== false);
+    if (item) setItems([...order.items, { nome:item.nome, preco:cashAmount(item.preco), qtd:1, ...(inventory ? { produtoId:item.id } : {}) }]);
+  };
+  const changeQuantity = (index, delta) => setItems(order.items.map((item, itemIndex) =>
+    itemIndex === index ? { ...item, qtd:Math.max(1, (Number(item.qtd) || 1) + delta) } : item));
+  const cart = order ? cashTotal(order.items, order.discount) : 0;
+  const paid = order ? cashAmount(Object.values(order.payments).reduce((sum, value) => sum + cashAmount(value), 0).toFixed(2)) : 0;
+  const difference = Math.round((cart - paid) * 100) / 100;
+  const payStatus = order?.credit ? "Pagamento em aberto no fiado" : difference > 0
+    ? `Falta ${moneyBRL.format(difference)}` : difference < 0 ? `Excedente de ${moneyBRL.format(-difference)}` : "Valor da comanda coberto";
+  const updateOrder = () => api.comandaAtualizar(key, order.id, order.items, cashAmount(order.discount));
+  const finishOrder = () => {
+    if (!order.items.length) { setError("Adicione pelo menos um item."); return; }
+    if (!order.credit && (Math.abs(difference) > 0.01 || Object.values(order.payments).some(value => Number(value) < 0))) {
+      setError("Confira os valores. A soma das formas de pagamento precisa corresponder ao total."); return;
+    }
+    const payments = Object.fromEntries(Object.entries(order.payments).filter(([, value]) => Number(value) > 0)
+      .map(([method, value]) => [method, Number(value)]));
+    confirm(async () => {
+      const updated = await updateOrder();
+      if (updated?.success !== true) return updated;
+      return api.comandaFechar(key, order.id, order.credit ? "fiado" : payments, order.applied, cashAmount(order.tip), order.credit);
+    }, result => `${result.fiado ? "Comanda lançada no fiado" : "Comanda fechada"} · ${moneyBRL.format(result.total)}`, "Não foi possível fechar a comanda.");
+  };
+
+  const activeOrders = orders.filter(item => item.status === "aberta").length;
+  const cashDialog = (title, submitLabel, onSubmit, fields, description) =>
+    <CashDialog title={title} submitLabel={submitLabel} onSubmit={onSubmit} onClose={closeDialog} busy={busy} error={error} description={description}>{fields}</CashDialog>;
+  const newOrder = () => {
+    const name = getValue("name").trim();
+    const phone = getValue("phone").trim();
+    if (!name && !phone) { setError("Informe o nome ou o telefone do cliente."); return; }
+    mutate(() => api.comandaCriar(key, phone, name), result => openOrder({
+      id:result.id, nome:result.nome || name || "Cliente", itens:[], desconto:0,
+    }), "Não foi possível criar a comanda.");
+  };
 
   return (
-    <div style={{display:"flex",flexDirection:"column",gap:S.lg}}>
-      {semBackend && <Card><div style={{color:A.amber,fontSize:12}}>Conecte o backend (VITE_GAS_URL) para usar o Caixa. Em modo demonstração ele não grava.</div></Card>}
-
-      {!caixa ? (
-        <Card>
-          <SectionHead title="Caixa fechado" sub="Abra o caixa para registrar comandas e pagamentos do dia"/>
-          <Btn onClick={()=>setAbrirOpen(true)} disabled={semBackend}><Ico n="plus" size={12} color="#fff"/>Abrir caixa</Btn>
-        </Card>
-      ) : (
-        <>
-          <div className="aq-row-stack" style={{display:"flex",gap:S.md}}>
-            {[{l:"Abertura",v:caixa.valorAbertura,c:A.textSec},{l:"Vendas",v:caixa.vendas,c:A.green},{l:"Sangrias",v:caixa.totalSangria,c:A.amber},{l:"Saldo esperado",v:caixa.saldoEsperado,c:A.cyan}].map((k,i)=>(
-              <Card key={i} style={{flex:1}}>
-                <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:4}}>{k.l}</div>
-                <div style={{color:k.c,fontSize:20,fontWeight:800,fontFamily:SHARED.fontMono}}>R$ {Number(k.v||0).toFixed(2)}</div>
-              </Card>
-            ))}
-          </div>
-          <div style={{display:"flex",gap:S.sm,alignItems:"center",flexWrap:"wrap"}}>
-            <Btn variant="secondary" size="sm" onClick={()=>setSangriaOpen(true)}>Sangria</Btn>
-            <Btn variant="amber" size="sm" onClick={()=>setFecharOpen(true)}>Fechar caixa</Btn>
-            <div style={{flex:1,minWidth:120}}/>
-            <input value={novoNome} onChange={e=>setNovoNome(e.target.value)} placeholder="Nome do cliente" style={{...selStyle,width:160}}/>
-            <input value={novoTel} onChange={e=>setNovoTel(e.target.value)} placeholder="WhatsApp (p/ pontos)" style={{...selStyle,width:160}}/>
-            <Btn size="sm" onClick={novaComanda} disabled={busy}><Ico n="plus" size={11} color="#fff"/>Nova comanda</Btn>
-          </div>
-          <Card pad={false}>
-            <div style={{padding:`${S.md}px ${S.xl}px`,borderBottom:`1px solid ${A.border}`}}>
-              <div style={{color:A.textPri,fontWeight:700,fontSize:13}}>Comandas do caixa</div>
-              <div style={{color:A.textMuted,fontSize:10,marginTop:2}}>{comandas.filter(c=>c.status==="aberta").length} abertas · {comandas.filter(c=>c.status==="fechada").length} fechadas</div>
-            </div>
-            <div style={{padding:`${S.sm}px ${S.md}px`}}>
-              {comandas.length===0 && <div style={{color:A.textMuted,fontSize:11,padding:"14px 0",textAlign:"center"}}>Nenhuma comanda ainda. Crie uma acima.</div>}
-              {comandas.map((c,i)=>(
-                <div key={c.id} onClick={()=>c.status==="aberta"&&abrirComanda(c)} style={{display:"flex",alignItems:"center",gap:10,padding:"10px 8px",borderBottom:i<comandas.length-1?`1px solid ${A.border}`:"none",cursor:c.status==="aberta"?"pointer":"default",opacity:c.status==="aberta"?1:0.6}}>
-                  <Avatar nome={c.nome} size={30} color={c.status==="aberta"?A.cyan:A.textMuted}/>
-                  <div style={{flex:1,minWidth:0}}>
-                    <div style={{color:A.textPri,fontSize:12,fontWeight:600}}>{c.nome}</div>
-                    <div style={{color:A.textSec,fontSize:10}}>{(c.itens||[]).length} item(s){c.status==="fechada"&&c.formaPagamento?` · ${fmtPag(c.formaPagamento)}`:""}</div>
-                  </div>
-                  <span style={{color:A.green,fontSize:12,fontFamily:SHARED.fontMono}}>R$ {Number(c.total||0).toFixed(2)}</span>
-                  <Badge color={c.status==="aberta"?A.cyan:A.textMuted} dot>{c.status==="aberta"?"Aberta":"Fechada"}</Badge>
-                </div>
-              ))}
-            </div>
-          </Card>
-          <Card pad={false}>
-            <div style={{padding:`${S.md}px ${S.xl}px`,borderBottom:`1px solid ${A.border}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-              <div style={{color:A.textPri,fontWeight:700,fontSize:13}}>Fiados em aberto{fiados?` · R$ ${Number(fiados.total||0).toFixed(2)}`:""}</div>
-              <Btn variant="secondary" size="sm" onClick={carregarFiados} disabled={semBackend}>Atualizar</Btn>
-            </div>
-            <div style={{padding:`${S.sm}px ${S.md}px`}}>
-              {!fiados && <div style={{color:A.textMuted,fontSize:11,padding:"10px 0",textAlign:"center"}}>Clique em Atualizar para ver os fiados em aberto.</div>}
-              {fiados && (fiados.fiados||[]).length===0 && <div style={{color:A.textMuted,fontSize:11,padding:"10px 0",textAlign:"center"}}>Nenhum fiado em aberto.</div>}
-              {fiados && (fiados.fiados||[]).map((f,i)=>(
-                <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 8px",borderBottom:i<(fiados.fiados.length-1)?`1px solid ${A.border}`:"none"}}>
-                  <div style={{flex:1,minWidth:0}}><div style={{color:A.textPri,fontSize:12}}>{f.descricao}</div><div style={{color:A.textMuted,fontSize:10}}>{f.data}</div></div>
-                  <span style={{color:A.amber,fontSize:12,fontFamily:SHARED.fontMono}}>R$ {Number(f.valor||0).toFixed(2)}</span>
-                  <Btn variant="secondary" size="sm" onClick={()=>quitarFiado(f.comandaId)}>Quitar</Btn>
-                </div>
-              ))}
-            </div>
-          </Card>
-          <Card pad={false}>
-            <div style={{padding:`${S.md}px ${S.xl}px`,borderBottom:`1px solid ${A.border}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+    <div className="aq-page aq-business aq-cash">
+      <header className="aq-page-head"><div><h1>Caixa</h1><p>Comandas, pagamentos e movimentação do turno.</p></div></header>
+      {ENV.hasBackend && pending && <p role="status" className="aq-business-note">Atualizando o caixa…</p>}
+      {loadError && <div className="aq-business-note aq-business-notice" role="alert">{loadError}
+        <button type="button" className="aq-btn" onClick={refresh}>Tentar novamente</button>
+      </div>}
+      {!cash && !loadError && (!pending || !ENV.hasBackend) && <BusinessPanel className="aq-cash-closed"
+        title={ENV.hasBackend ? "Caixa fechado" : "Caixa indisponível"}
+        description={ENV.hasBackend ? "Abra o caixa para registrar comandas e pagamentos neste turno." : "O caixa precisa de um backend conectado para registrar pagamentos e movimentações."}>
+        {ENV.hasBackend ? <button type="button" className="aq-btn aq-primary" disabled={busy} onClick={() => openDialog("open")}><Ico n="plus" size={18}/>Abrir caixa</button> :
+          <span className="aq-business-chip">Modo demonstração</span>}
+      </BusinessPanel>}
+      {cash && <>
+        <BusinessMetrics label="Totais do caixa aberto" items={[
+          { label:"Saldo esperado", value:moneyBRL.format(cash.saldoEsperado), detail:"Caixa aberto" },
+          { label:"Vendas", value:moneyBRL.format(cash.vendas), detail:"Neste caixa" },
+          { label:"Abertura", value:moneyBRL.format(cash.valorAbertura), detail:"Valor inicial" },
+          { label:"Sangrias", value:moneyBRL.format(cash.totalSangria), detail:"Retiradas registradas" },
+        ]}/>
+        <div className="aq-cash-layout">
+          <BusinessPanel title="Comandas" description={`${activeOrders} abertas · ${orders.length - activeOrders} encerradas`}
+            action={<button type="button" className="aq-btn aq-primary" disabled={busy || pending || !!loadError} onClick={() => openDialog("new")}><Ico n="plus" size={18}/>Nova comanda</button>}>
+            {orders.length ? <ul className="aq-cash-list">
+              {orders.map(item => <li key={item.id}>
+                <div><strong>{item.nome || "Cliente"}</strong><small>{item.itens?.length || 0} itens {item.formaPagamento && `· ${paymentLabel(item.formaPagamento)}`}</small></div>
+                <strong>{moneyBRL.format(item.total)}</strong>
+                {item.status === "aberta"
+                  ? <button type="button" className="aq-btn" disabled={busy || pending || !!loadError} onClick={() => openOrder(item)}>Abrir comanda</button>
+                  : <span className="aq-business-chip">Encerrada</span>}
+              </li>)}
+            </ul> : <p className="aq-business-note">Nenhuma comanda neste caixa.</p>}
+          </BusinessPanel>
+          <div className="aq-cash-side">
+            <BusinessPanel title="Movimentação">
+              <div className="aq-business-actions">
+                <button type="button" className="aq-btn" disabled={busy || pending || !!loadError} onClick={() => openDialog("withdraw")}>Registrar sangria</button>
+                <button type="button" className="aq-btn aq-danger" disabled={busy || pending || !!loadError} onClick={() => openDialog("close")}>Fechar caixa</button>
+              </div>
+              {!!cash.sangrias?.length && <ul className="aq-cash-list aq-cash-list-compact">{cash.sangrias.map((item, index) =>
+                <li key={`${item.ts}-${index}`}><div>{item.motivo || "Sangria"}</div><strong>{moneyBRL.format(item.valor)}</strong></li>)}</ul>}
+            </BusinessPanel>
+            <details className="aq-panel aq-cash-disclosure">
+              <summary>Fiado{debts && ` · ${moneyBRL.format(debts.total)}`}</summary>
               <div>
-                <div style={{color:A.textPri,fontWeight:700,fontSize:13}}>Cupons</div>
-                <div style={{color:A.textMuted,fontSize:10,marginTop:2}}>{cupons.length} cadastrados</div>
+                <button type="button" className="aq-btn" disabled={debtState === "loading" || busy} onClick={loadDebts}>{debtState === "error" ? "Tentar novamente" : "Atualizar fiados"}</button>
+                {debtState === "loading" && <p role="status">Consultando fiados…</p>}
+                {debtState === "error" && <p role="alert">Não foi possível atualizar os fiados.</p>}
+                {debts?.fiados?.length ? <ul className="aq-cash-list">
+                  {debts.fiados.map(item => <li key={item.comandaId}><div><strong>{item.descricao}</strong><small>{item.data}</small></div>
+                    <strong>{moneyBRL.format(item.valor)}</strong><button type="button" className="aq-btn" disabled={busy || debtState !== "ready"} onClick={() => openDialog("settle", item)}>Quitar</button></li>)}
+                </ul> : debts && <p className="aq-business-note">Nenhum fiado em aberto.</p>}
               </div>
-              <Btn variant="secondary" size="sm" onClick={()=>{ setCupForm({ codigo:"", tipo:"percent", valor:"", validade:"", usoMax:"", ativo:true }); setCupOpen(true); }}><Ico n="plus" size={11} color={A.textSec}/>Novo cupom</Btn>
-            </div>
-            <div style={{padding:`${S.sm}px ${S.md}px`}}>
-              {cupons.length===0 && <div style={{color:A.textMuted,fontSize:11,padding:"12px 0",textAlign:"center"}}>Nenhum cupom. Crie um para usar nas comandas.</div>}
-              {cupons.map((cp,i)=>(
-                <div key={cp.codigo} onClick={()=>{ setCupForm({ codigo:cp.codigo, tipo:cp.tipo, valor:String(cp.valor), validade:cp.validade||"", usoMax:String(cp.usoMax||""), ativo:cp.ativo }); setCupOpen(true); }} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 8px",borderBottom:i<cupons.length-1?`1px solid ${A.border}`:"none",cursor:"pointer"}}>
-                  <span style={{fontFamily:SHARED.fontMono,fontWeight:700,fontSize:12,color:A.cyan}}>{cp.codigo}</span>
-                  <div style={{flex:1,color:A.textSec,fontSize:10}}>{cp.tipo==="percent"?`${cp.valor}%`:`R$ ${cp.valor}`}{cp.validade?` · vence ${cp.validade.split("-").reverse().join("/")}`:""}{cp.usoMax>0?` · ${cp.usoCount}/${cp.usoMax} usos`:""}</div>
-                  <Badge color={cp.ativo?A.green:A.textMuted} dot>{cp.ativo?"Ativo":"Inativo"}</Badge>
-                </div>
-              ))}
-            </div>
-          </Card>
-        </>
-      )}
-
-      {comissao && comissao.barbeiros && (
-        <Card pad={false}>
-          <div style={{padding:`${S.md}px ${S.xl}px`,borderBottom:`1px solid ${A.border}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-            <div>
-              <div style={{color:A.textPri,fontWeight:700,fontSize:13}}>Comissões · {comissao.mes}</div>
-              <div style={{color:A.textMuted,fontSize:10,marginTop:2}}>{comissao.pct}% sobre atendimentos realizados no mês</div>
-            </div>
-            <div style={{textAlign:"right"}}>
-              <div style={{color:A.green,fontSize:16,fontWeight:800,fontFamily:SHARED.fontMono}}>R$ {Number(comissao.totalComissao||0).toFixed(2)}</div>
-              <div style={{color:A.textMuted,fontSize:9}}>de R$ {Number(comissao.totalFaturado||0).toFixed(2)} faturado</div>
-            </div>
-          </div>
-          <div style={{padding:`${S.sm}px ${S.md}px`}}>
-            {comissao.barbeiros.length===0 && <div style={{color:A.textMuted,fontSize:11,padding:"12px 0",textAlign:"center"}}>Nenhum atendimento realizado neste mês.</div>}
-            {comissao.barbeiros.map((b,i)=>(
-              <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 8px",borderBottom:i<comissao.barbeiros.length-1?`1px solid ${A.border}`:"none"}}>
-                <div style={{flex:1,color:A.textPri,fontSize:12,fontWeight:600}}>{b.barbeiro}</div>
-                <div style={{color:A.textSec,fontSize:10}}>{b.atendimentos} atend. · R$ {Number(b.faturado||0).toFixed(2)}{b.pct!=null?` · ${b.pct}%`:""}</div>
-                <span style={{color:A.green,fontSize:12,fontFamily:SHARED.fontMono,minWidth:80,textAlign:"right"}}>R$ {Number(b.comissao||0).toFixed(2)}</span>
+            </details>
+            <details className="aq-panel aq-cash-disclosure">
+              <summary>Cupons{coupons && ` · ${coupons.length}`}</summary>
+              <div>
+                <button type="button" className="aq-btn" disabled={busy} onClick={() => openDialog("coupon", blankCoupon())}>Novo cupom</button>
+                {coupons?.length ? <ul className="aq-cash-list">
+                  {coupons.map(item => <li key={item.codigo}><div><strong>{item.codigo}</strong>
+                    <small>{item.ativo ? "Ativo" : "Inativo"} · {item.tipo === "percent" ? `${item.valor}%` : moneyBRL.format(item.valor)}
+                      {item.validade && ` · até ${String(item.validade).slice(0, 10).split("-").reverse().join("/")}`}
+                      {item.usoMax > 0 && ` · ${item.usoCount}/${item.usoMax} usos`}</small></div>
+                    <button type="button" className="aq-btn" disabled={busy} onClick={() => openDialog("coupon", { ...item, validade:String(item.validade || "").slice(0, 10) })}>Editar</button></li>)}
+                </ul> : coupons && <p className="aq-business-note">Nenhum cupom cadastrado.</p>}
               </div>
-            ))}
+            </details>
           </div>
-        </Card>
-      )}
+        </div>
+      </>}
+      {auxErrors.length > 0 && <BusinessLoadState pending={false} errors={auxErrors} retry={refresh}/>}
+      {commission && <details className="aq-panel aq-cash-disclosure">
+        <summary>Comissões · {formatMonth(commission.mes)} · {moneyBRL.format(commission.totalComissao)}</summary>
+        <div><p className="aq-business-note">{moneyBRL.format(commission.totalFaturado)} faturados no mês</p>
+          {!!commission.barbeiros?.length && <ul className="aq-cash-list aq-cash-list-compact">
+            {commission.barbeiros.map(item => <li key={item.barbeiro}><div><strong>{item.barbeiro}</strong><small>{item.atendimentos} atendimentos · {moneyBRL.format(item.faturado)}{item.pct != null && ` · ${item.pct}%`}</small></div><strong>{moneyBRL.format(item.comissao)}</strong></li>)}
+          </ul>}
+        </div>
+      </details>}
 
-      {abrirOpen && (<Modal onClose={()=>!busy&&setAbrirOpen(false)} width={380}>
-        <SectionHead title="Abrir caixa" sub="Informe o valor inicial em dinheiro (troco)"/>
-        <Field label="Valor de abertura (R$)"><TextInput type="number" value={vAbertura} onChange={setVAbertura} placeholder="0,00"/></Field>
-        <div style={{marginTop:S.md,display:"flex",justifyContent:"flex-end",gap:S.sm}}>
-          <Btn variant="ghost" size="sm" onClick={()=>setAbrirOpen(false)} disabled={busy}>Cancelar</Btn>
-          <Btn size="sm" onClick={fazerAbrir} disabled={busy}>{busy?"Abrindo…":"Abrir"}</Btn>
-        </div>
-      </Modal>)}
-
-      {sangriaOpen && (<Modal onClose={()=>!busy&&setSangriaOpen(false)} width={380}>
-        <SectionHead title="Sangria" sub="Retirada de dinheiro do caixa"/>
-        <Field label="Valor (R$)"><TextInput type="number" value={sangVal} onChange={setSangVal} placeholder="0,00"/></Field>
-        <div style={{marginTop:S.sm}}><Field label="Motivo"><TextInput value={sangMot} onChange={setSangMot} placeholder="Ex.: troco / pagamento fornecedor"/></Field></div>
-        <div style={{marginTop:S.md,display:"flex",justifyContent:"flex-end",gap:S.sm}}>
-          <Btn variant="ghost" size="sm" onClick={()=>setSangriaOpen(false)} disabled={busy}>Cancelar</Btn>
-          <Btn size="sm" onClick={fazerSangria} disabled={busy}>{busy?"…":"Registrar"}</Btn>
-        </div>
-      </Modal>)}
-
-      {fecharOpen && caixa && (<Modal onClose={()=>!busy&&setFecharOpen(false)} width={400}>
-        <SectionHead title="Fechar caixa" sub="Confira o dinheiro contado na gaveta"/>
-        <div style={{color:A.textSec,fontSize:12,marginBottom:8}}>Saldo esperado: <b style={{color:A.cyan}}>R$ {Number(caixa.saldoEsperado||0).toFixed(2)}</b></div>
-        <Field label="Valor contado (R$)"><TextInput type="number" value={vFech} onChange={setVFech} placeholder="0,00"/></Field>
-        {vFech!=="" && <div style={{marginTop:6,fontSize:11,color:(Number(vFech)-Number(caixa.saldoEsperado||0))===0?A.green:A.amber}}>Diferença: R$ {(Number(vFech)-Number(caixa.saldoEsperado||0)).toFixed(2)}</div>}
-        <div style={{marginTop:S.md,display:"flex",justifyContent:"flex-end",gap:S.sm}}>
-          <Btn variant="ghost" size="sm" onClick={()=>setFecharOpen(false)} disabled={busy}>Cancelar</Btn>
-          <Btn variant="amber" size="sm" onClick={fazerFechar} disabled={busy}>{busy?"Fechando…":"Fechar caixa"}</Btn>
-        </div>
-      </Modal>)}
-
-      {cmOpen && cmAtual && (<Modal onClose={()=>!busy&&setCmOpen(false)} width={520}>
-        <SectionHead title={`Comanda · ${cmAtual.nome}`} sub="Adicione itens, desconto e forma de pagamento"/>
-        <div style={{display:"flex",gap:6,alignItems:"flex-end",marginBottom:8}}>
-          <div style={{flex:2}}><Field label="Serviço">
-            <select value={addServId} onChange={e=>setAddServId(e.target.value)} style={selStyle}>
-              <option value="">Escolha…</option>
-              {(conf.servicos||[]).filter(s=>s.ativo!==false).map(s=>(<option key={s.id} value={s.id}>{s.nome} · R$ {s.preco}</option>))}
-            </select>
-          </Field></div>
-          <Btn variant="secondary" size="sm" onClick={addServico}>Adicionar</Btn>
-        </div>
-        {(conf.produtos||[]).filter(p=>p.ativo!==false).length>0 && (
-        <div style={{display:"flex",gap:6,alignItems:"flex-end",marginBottom:8}}>
-          <div style={{flex:2}}><Field label="Produto (dá baixa no estoque)">
-            <select value={addProdId} onChange={e=>setAddProdId(e.target.value)} style={selStyle}>
-              <option value="">Escolha…</option>
-              {(conf.produtos||[]).filter(p=>p.ativo!==false).map(p=>(<option key={p.id} value={p.id}>{p.nome} · R$ {p.preco} · {Number(p.estoque)||0} un</option>))}
-            </select>
-          </Field></div>
-          <Btn variant="secondary" size="sm" onClick={addProduto}>Adicionar</Btn>
-        </div>)}
-        <div style={{display:"flex",gap:6,alignItems:"flex-end",marginBottom:10}}>
-          <div style={{flex:2}}><Field label="Item avulso (produto)"><TextInput value={freeNome} onChange={setFreeNome} placeholder="Ex.: Pomada"/></Field></div>
-          <div style={{flex:1}}><Field label="Preço"><TextInput type="number" value={freePreco} onChange={setFreePreco} placeholder="0,00"/></Field></div>
-          <Btn variant="secondary" size="sm" onClick={addFree}>+ Item</Btn>
-        </div>
-        <div style={{background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"8px 10px",marginBottom:10}}>
-          {cmItens.length===0 && <div style={{color:A.textMuted,fontSize:11,padding:"8px 0",textAlign:"center"}}>Sem itens ainda.</div>}
-          {cmItens.map((it,i)=>(
-            <div key={i} style={{display:"flex",alignItems:"center",gap:8,padding:"6px 0",borderBottom:i<cmItens.length-1?`1px solid ${A.border}`:"none"}}>
-              <div style={{flex:1,color:A.textPri,fontSize:12}}>{it.nome}</div>
-              <Btn variant="ghost" size="sm" onClick={()=>setQtd(i,-1)}>−</Btn>
-              <span style={{fontFamily:SHARED.fontMono,fontSize:12,color:A.textSec,minWidth:18,textAlign:"center"}}>{it.qtd}</span>
-              <Btn variant="ghost" size="sm" onClick={()=>setQtd(i,1)}>+</Btn>
-              <span style={{fontFamily:SHARED.fontMono,fontSize:12,color:A.green,minWidth:64,textAlign:"right"}}>R$ {((Number(it.preco)||0)*(Number(it.qtd)||1)).toFixed(2)}</span>
-              <Btn variant="ghost" size="sm" onClick={()=>removeItem(i)}>×</Btn>
-            </div>
-          ))}
-        </div>
-        <div style={{display:"flex",gap:6,alignItems:"flex-end",marginBottom:10}}>
-          <div style={{flex:1}}><Field label="Cupom"><TextInput value={cmCupom} onChange={setCmCupom} placeholder="Código"/></Field></div>
-          <Btn variant="secondary" size="sm" onClick={aplicarCupom}>Aplicar</Btn>
-          <div style={{flex:1}}><Field label="Desconto (R$)"><TextInput type="number" value={cmDesc} onChange={v=>setCmDesc(Number(v)||0)}/></Field></div>
-        </div>
-        <div style={{marginBottom:10}}>
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
-            <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.06em"}}>Pagamento (pode dividir)</div>
-            <button onClick={()=>setCmPag({dinheiro:cmTotal.toFixed(2),pix:"",credito:"",debito:""})} style={{background:"none",border:"none",color:A.blue,fontSize:10,cursor:"pointer",fontFamily:SHARED.fontAdmin}}>Tudo em dinheiro</button>
+      {dialog === "open" && cashDialog("Abrir caixa", "Confirmar abertura", () => confirm(() => api.caixaAbrir(key, cashAmount(draft.value)), "Caixa aberto.", "Não foi possível abrir o caixa."),
+        <CashInput label="Valor de abertura (R$)" amount placeholder="0,00" value={getValue("value")} onChange={edit("value")} data-initial-focus/>, "Informe o troco disponível no início do turno.")}
+      {dialog === "withdraw" && cashDialog("Registrar sangria", "Registrar retirada", () => confirm(() => api.caixaSangria(key, cashAmount(draft.value), getValue("reason").trim()), "Sangria registrada.", "Não foi possível registrar a retirada."),
+        <><CashInput label="Valor da retirada (R$)" amount min="0.01" required value={getValue("value")} onChange={edit("value")} data-initial-focus/>
+          <CashInput label="Motivo" maxLength={120} value={getValue("reason")} onChange={edit("reason")}/></>)}
+      {dialog === "close" && cash && cashDialog("Fechar caixa", "Confirmar fechamento", () => confirm(() => api.caixaFechar(key, cashAmount(draft.value)),
+        result => `Caixa fechado · diferença de ${moneyBRL.format(result.diferenca)}`, "Não foi possível fechar o caixa."),
+        <><CashInput label="Valor contado (R$)" amount required value={getValue("value")} onChange={edit("value")} data-initial-focus/>
+          <dl className="aq-business-facts"><div><dt>Saldo esperado</dt><dd>{moneyBRL.format(cash.saldoEsperado)}</dd></div>
+          {draft.value !== undefined && draft.value !== "" && <div><dt>Diferença</dt><dd>{moneyBRL.format(cashAmount(draft.value) - cash.saldoEsperado)}</dd></div>}</dl>
+          {activeOrders > 0 && <p className="aq-business-note">Há {activeOrders} {activeOrders === 1 ? "comanda aberta" : "comandas abertas"} neste caixa.</p>}</>)}
+      {dialog === "new" && cashDialog("Nova comanda", "Criar comanda", newOrder,
+        <><CashInput label="Nome do cliente" value={getValue("name")} onChange={edit("name")} data-initial-focus/>
+          <CashInput label="WhatsApp (opcional)" type="tel" autoComplete="tel" value={getValue("phone")} onChange={edit("phone")}/></>)}
+      {dialog === "settle" && cashDialog("Quitar fiado", "Confirmar recebimento", () => confirm(async () => {
+        const result = await api.fiadoQuitar(key, draft.comandaId, "dinheiro");
+        if (result?.success) await loadDebts();
+        return result;
+      }, "Fiado quitado.", "Não foi possível quitar o fiado."), <p className="aq-business-note">Registrar recebimento em dinheiro de {moneyBRL.format(draft.valor)} · {draft.descricao}.</p>)}
+      {dialog === "coupon" && cashDialog("Cupom", "Salvar cupom", () => confirm(() => api.cupomSalvar(key, {
+        ...draft, codigo:draft.codigo.trim(), valor:cashAmount(draft.valor), usoMax:cashAmount(draft.usoMax),
+      }), "Cupom salvo.", "Não foi possível salvar o cupom."),
+      <div className="aq-cash-fields">
+        <CashInput label="Código" required value={getValue("codigo")} onChange={event => setDraft(current => ({ ...current, codigo:event.target.value.toUpperCase() }))} data-initial-focus/>
+        <label className="aq-cash-field">Tipo<select className="aq-input" value={draft.tipo} onChange={edit("tipo")}><option value="percent">Percentual</option><option value="fixo">Valor fixo</option></select></label>
+        <CashInput label={draft.tipo === "percent" ? "Desconto (%)" : "Desconto (R$)"} amount required max={draft.tipo === "percent" ? 100 : undefined} value={getValue("valor")} onChange={edit("valor")}/>
+        <CashInput label="Validade (opcional)" type="date" value={getValue("validade")} onChange={edit("validade")}/>
+        <CashInput label="Limite de usos (0 = ilimitado)" type="number" min="0" step="1" value={getValue("usoMax")} onChange={edit("usoMax")}/>
+        <label className="aq-cash-check"><input type="checkbox" checked={draft.ativo} onChange={event => setDraft(current => ({ ...current, ativo:event.target.checked }))}/>Cupom ativo</label>
+      </div>)}
+      {dialog === "order" && order && <CashDialog title={`Comanda · ${order.nome}`} wide busy={busy} error={error} onClose={closeDialog}
+        onSubmit={finishOrder} submitLabel="Fechar comanda"
+        extraAction={<button type="button" className="aq-btn" disabled={busy} onClick={event => {
+          if (!event.currentTarget.form.querySelector("#aq-cash-discount").reportValidity()) return;
+          mutate(updateOrder, () => toast("Comanda salva.", A.green, "check"), "Não foi possível salvar a comanda.");
+        }}>Salvar itens</button>}
+        summary={<div className="aq-cash-total"><span><small>Total da comanda</small><strong>{moneyBRL.format(cart)}</strong></span>
+          <span role="status">{payStatus}</span></div>}>
+        <section className="aq-cash-editor-section">
+          <h3>Itens da comanda</h3>
+          <div className="aq-cash-fields">
+            {[[conf.servicos || [], "Adicionar serviço", false], [conf.produtos || [], "Adicionar produto", true]].map(([items, label, inventory]) =>
+              items.some(item => item.ativo !== false) && <label className="aq-cash-field" key={label}>{label}
+                <select className="aq-input" value="" onChange={event => addCatalogItem(items, event.target.value, inventory)}>
+                  <option value="" disabled>Selecione</option>
+                  {items.filter(item => item.ativo !== false).map(item => <option key={item.id} value={item.id}>{item.nome} · {moneyBRL.format(cashAmount(item.preco))}</option>)}
+                </select>
+              </label>)}
           </div>
-          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
-            {metodos.map(([id,lbl])=>(
-              <div key={id} style={{display:"flex",alignItems:"center",gap:6,background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"6px 8px"}}>
-                <span style={{fontSize:11,color:A.textSec,width:56}}>{lbl}</span>
-                <input type="number" value={cmPag[id]} onChange={e=>setCmPag(p=>({...p,[id]:e.target.value}))} placeholder="0,00" style={{flex:1,minWidth:0,background:A.bg1,border:`1px solid ${A.border}`,borderRadius:6,padding:"5px 7px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontMono,outline:"none"}}/>
-              </div>
-            ))}
+          <details className="aq-cash-disclosure"><summary>Adicionar item avulso</summary><div className="aq-cash-fields">
+            <CashInput label="Nome do item" value={draftItem.name} onChange={event => setDraftItem(current => ({ ...current, name:event.target.value }))}/>
+            <CashInput label="Preço (R$)" amount value={draftItem.price} onChange={event => setDraftItem(current => ({ ...current, price:event.target.value }))}/>
+            <button type="button" className="aq-btn" disabled={!draftItem.name.trim() || cashAmount(draftItem.price) <= 0}
+              onClick={() => { setItems([...order.items, { nome:draftItem.name.trim(), preco:cashAmount(draftItem.price), qtd:1 }]); setDraftItem({ name:"",price:"" }); }}>Adicionar item</button>
+          </div></details>
+          {order.items.length ? <ul className="aq-cash-list aq-cash-items">
+            {order.items.map((item, index) => <li key={index}><div><strong>{item.nome}</strong><small>{moneyBRL.format(cashAmount(item.preco))} por unidade</small></div>
+              <div className="aq-cash-quantity"><button type="button" className="aq-icon-btn" aria-label={`Diminuir quantidade de ${item.nome}`} disabled={(item.qtd || 1) <= 1} onClick={() => changeQuantity(index, -1)}>−</button>
+                <span>{item.qtd || 1}</span><button type="button" className="aq-icon-btn" aria-label={`Aumentar quantidade de ${item.nome}`} onClick={() => changeQuantity(index, 1)}>+</button></div>
+              <strong>{moneyBRL.format(cashAmount(item.preco) * (item.qtd || 1))}</strong>
+              <button type="button" className="aq-icon-btn" aria-label={`Remover ${item.nome}`} onClick={() => setItems(order.items.filter((_, itemIndex) => itemIndex !== index))}><Ico n="close" size={17}/></button>
+            </li>)}
+          </ul> : <p className="aq-business-note">Adicione um serviço ou produto para começar.</p>}
+        </section>
+        <section className="aq-cash-editor-section">
+          <h3>Desconto e pagamento</h3>
+          <div className="aq-cash-fields">
+            <CashInput label="Código do cupom" value={order.code} onChange={event => patchOrder({ code:event.target.value })}/>
+            <CashInput id="aq-cash-discount" label="Desconto (R$)" amount value={order.discount} onChange={event => { patchOrder({ discount:event.target.value, applied:"" }); setCouponFeedback(""); }}/>
+            <button type="button" className="aq-btn" disabled={!order.code.trim() || !order.items.length}
+              onClick={() => mutate(() => api.cupomValidar(key, order.code.trim(), cashTotal(order.items, 0)), result => {
+                patchOrder({ discount:result.desconto, applied:result.codigo || order.code.trim().toUpperCase() });
+                setCouponFeedback(`Cupom aplicado · ${moneyBRL.format(result.desconto)} de desconto`);
+              }, "Cupom inválido.", { reload:false })}>Aplicar cupom</button>
           </div>
-          <div style={{marginTop:6,fontSize:10,color:cmFiado?A.amber:(Math.abs(pagSoma-cmTotal)<0.01?A.green:A.amber)}}>{cmFiado?"No fiado — o pagamento fica em aberto até quitar.":`Pago: R$ ${pagSoma.toFixed(2)} · Falta: R$ ${Math.max(0,cmTotal-pagSoma).toFixed(2)}`}</div>
-        </div>
-        <div style={{display:"flex",gap:10,alignItems:"flex-end",marginBottom:10}}>
-          <div style={{flex:1}}><Field label="Gorjeta (R$)"><TextInput type="number" value={cmGorjeta} onChange={setCmGorjeta} placeholder="0,00"/></Field></div>
-          <label style={{flex:1,display:"flex",alignItems:"center",gap:8,cursor:"pointer",paddingBottom:6}}>
-            <input type="checkbox" checked={cmFiado} onChange={e=>setCmFiado(e.target.checked)} style={{width:17,height:17,accentColor:A.amber}}/>
-            <span style={{fontSize:12,color:A.textPri}}>Fechar no <b>fiado</b> (pagar depois)</span>
-          </label>
-        </div>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",paddingTop:10,borderTop:`1px solid ${A.border}`}}>
-          <span style={{fontWeight:700,fontSize:14,color:A.textPri}}>Total</span>
-          <span style={{fontFamily:SHARED.fontMono,fontWeight:800,fontSize:20,color:A.green}}>R$ {cmTotal.toFixed(2)}</span>
-        </div>
-        <div style={{marginTop:S.md,display:"flex",justifyContent:"flex-end",gap:S.sm}}>
-          <Btn variant="ghost" size="sm" onClick={()=>setCmOpen(false)} disabled={busy}>Fechar janela</Btn>
-          <Btn variant="secondary" size="sm" onClick={salvarComanda} disabled={busy}>Salvar</Btn>
-          <Btn size="sm" onClick={fecharComanda} disabled={busy}>{busy?"…":`Fechar comanda · R$ ${cmTotal.toFixed(2)}`}</Btn>
-        </div>
-      </Modal>)}
-
-      {cupOpen && (<Modal onClose={()=>!busy&&setCupOpen(false)} width={420}>
-        <SectionHead title="Cupom" sub="Código de desconto com validade e limite de uso"/>
-        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:S.md}}>
-          <Field label="Código"><TextInput value={cupForm.codigo} onChange={v=>setCupForm(f=>({...f,codigo:v.toUpperCase()}))} placeholder="VOLTA10"/></Field>
-          <Field label="Tipo">
-            <select value={cupForm.tipo} onChange={e=>setCupForm(f=>({...f,tipo:e.target.value}))} style={selStyle}>
-              <option value="percent">Percentual (%)</option>
-              <option value="fixo">Valor fixo (R$)</option>
-            </select>
-          </Field>
-          <Field label={cupForm.tipo==="percent"?"Valor (%)":"Valor (R$)"}><TextInput type="number" value={cupForm.valor} onChange={v=>setCupForm(f=>({...f,valor:v}))}/></Field>
-          <Field label="Validade (opcional)"><TextInput type="date" value={cupForm.validade} onChange={v=>setCupForm(f=>({...f,validade:v}))}/></Field>
-          <Field label="Limite de usos (0 = ilimitado)"><TextInput type="number" value={cupForm.usoMax} onChange={v=>setCupForm(f=>({...f,usoMax:v}))}/></Field>
-          <Field label="Ativo">
-            <select value={cupForm.ativo?"1":"0"} onChange={e=>setCupForm(f=>({...f,ativo:e.target.value==="1"}))} style={selStyle}>
-              <option value="1">Sim</option>
-              <option value="0">Não</option>
-            </select>
-          </Field>
-        </div>
-        <div style={{marginTop:S.md,display:"flex",justifyContent:"flex-end",gap:S.sm}}>
-          <Btn variant="ghost" size="sm" onClick={()=>setCupOpen(false)} disabled={busy}>Cancelar</Btn>
-          <Btn size="sm" onClick={salvarCupom} disabled={busy}>{busy?"Salvando…":"Salvar cupom"}</Btn>
-        </div>
-      </Modal>)}
+          {couponFeedback && <p className="aq-business-note" role="status">{couponFeedback}</p>}
+          <label className="aq-cash-check"><input type="checkbox" checked={order.credit} onChange={event => patchOrder({ credit:event.target.checked })}/>Fechar no fiado</label>
+          {!order.credit && <><div className="aq-cash-fields">
+            {cashMethods.map(([id, name]) => <CashInput key={id} label={`${name} (R$)`} amount value={order.payments[id]}
+              onChange={event => setOrder(current => ({ ...current, payments:{ ...current.payments, [id]:event.target.value } }))}/>)}
+          </div><button type="button" className="aq-btn" onClick={() => patchOrder({ payments:{ ...blankPayments(), dinheiro:String(cart) } })}>Preencher tudo em dinheiro</button>
+          <p className="aq-business-note">Informado nas formas de pagamento: {moneyBRL.format(paid)}</p></>}
+          <CashInput label="Gorjeta (R$, registrada à parte)" amount value={order.tip} onChange={event => patchOrder({ tip:event.target.value })}/>
+        </section>
+      </CashDialog>}
     </div>
   );
 };
@@ -4077,152 +4102,128 @@ const WaitlistPage = () => {
 
 // ─── RELATÓRIOS PAGE ──────────────────────────────────────────────────────
 const RelatoriosPage = () => {
-  const toast = useToast();
-  const cfg = useStore(configStore);
-  const adminKey = useStore(adminKeyStore);
-  const [dreReal, setDreReal] = useState(null);   // F.7: números reais no PDF
-  useEffect(() => {
-    if (!ENV.hasBackend || !adminKey) { setDreReal(null); return; }
-    let vivo = true;
-    api.metricas(adminKey, 30).then(r => { if (vivo && r && r.success && r.dre) setDreReal(r.dre); }).catch(()=>{});
-    return () => { vivo = false; };
-  }, [adminKey]);
-  // v13: resumo mensal (BarberMeta) — números do mês + texto pronto p/ o dono
-  const [resumo, setResumo] = useState(null);
-  useEffect(() => {
-    if (!ENV.hasBackend || !adminKey) { setResumo(null); return; }
-    let vivo = true;
-    api.resumoMensal(adminKey).then(r => { if (vivo && r && r.success) setResumo(r); }).catch(()=>{});
-    return () => { vivo = false; };
-  }, [adminKey]);
-
-  // Datasets reais derivados do DB / config — exportados de verdade.
-  const datasets = {
-    "Relatório Mensal — Maio 2026": {
-      tipo:"Financeiro",
-      headers:["Serviço","Quantidade","Faturamento (R$)","% do total"],
-      rows: DB.financeiro.servicos.map(s=>[s.nome, s.qtd, s.valor, `${s.pct}%`]),
+  const cfg = useStore(configStore) || DEFAULT_CONFIG;
+  const { metrics, month, pending, errors, retry } = useFinancialData(30);
+  const [formats, setFormats] = useState(null);
+  const [feedback, setFeedback] = useState(null);
+  const connected = ENV.hasBackend;
+  const clients = DB.clientes;
+  const monthLabel = formatMonth(month?.mes);
+  const reports = [
+    connected ? {
+      id:"month", title:"Resumo mensal", type:"Financeiro", period:monthLabel, remote:"resumo mensal",
+      headers:["Métrica", "Valor"],
+      rows:month && [
+        ["Faturamento (R$)", month.faturamento], ["Atendimentos", month.atendimentos], ["Ticket médio (R$)", month.ticket],
+        ["Faltas", month.faltas], ["Cancelamentos", month.cancelados],
+      ],
+    } : {
+      id:"month", title:"Faturamento por serviço", type:"Financeiro", period:"Maio de 2026 · exemplo",
+      headers:["Serviço", "Quantidade", "Faturamento (R$)", "% do total"],
+      rows:MOCK_DB.financeiro.servicos.map(item => [item.nome, item.qtd, item.valor, `${item.pct}%`]),
     },
-    "Análise de Retenção — Q2": {
-      tipo:"CRM",
-      headers:["Cliente","Nível","Visitas","Dias s/ visitar","Score"],
-      rows: DB.clientes.map(c=>[c.nome, c.nivel, c.visitas, c.diasSemVisitar, c.score]),
+    {
+      id:"retention", title:"Base para análise de retenção", type:"CRM", period:connected ? "Cadastro carregado no painel" : "Cadastro de exemplo",
+      headers:["Cliente", "Nível", "Visitas", "Dias sem visitar", "Score"],
+      rows:clients.map(item => [item.nome, item.nivel, item.visitas, item.diasSemVisitar, item.score]),
     },
-    "Performance por Serviço": {
-      tipo:"Analytics",
-      headers:["Serviço","Preço (R$)","Duração (min)","Ativo"],
-      rows: cfg.servicos.map(s=>[s.nome, s.preco, s.duracao, s.ativo?"Sim":"Não"]),
+    {
+      id:"services", title:"Catálogo de serviços", type:"Operação", period:"Configurações deste navegador",
+      headers:["Serviço", "Preço (R$)", "Duração (min)", "Ativo"],
+      rows:cfg.servicos.map(item => [item.nome, item.preco, item.duracao, item.ativo === false ? "Não" : "Sim"]),
     },
-    "Score de Clientes — Histórico": {
-      tipo:"CRM",
-      headers:["Cliente","Score","Cancelamentos","Gasto total (R$)","Último lembrete"],
-      rows: DB.clientes.map(c=>[c.nome, c.score, c.cancelamentos, c.gasto, c.ultimoLembrete]),
+    {
+      id:"scores", title:"Score de clientes", type:"CRM", period:connected ? "Cadastro carregado no painel" : "Cadastro de exemplo",
+      headers:["Cliente", "Score", "Cancelamentos", "Gasto total (R$)", "Último lembrete"],
+      rows:clients.map(item => [item.nome, item.score, item.cancelamentos, item.gasto, item.ultimoLembrete]),
     },
-    "Projeção Junho 2026": {
-      tipo:"Financeiro",
-      headers:["Métrica","Valor"],
-      rows: dreReal
-        ? [["Receita (últimos 30 dias)","R$ "+Number(dreReal.receita||0).toLocaleString("pt-BR")],["Ticket médio","R$ "+Number(dreReal.ticketMedio||0).toLocaleString("pt-BR")],["Atendimentos (30 dias)",String(dreReal.atendimentos||0)]]
-        : [["Faturamento projetado","R$ 12.800"],["Ticket médio","R$ 66,40"],["Recorrência","74%"]],
+    connected ? {
+      id:"series", title:"Faturamento diário", type:"Financeiro", period:"Últimos 30 dias", remote:"indicadores",
+      headers:["Data", "Faturamento (R$)", "Comparecimentos", "Faltas", "Cancelamentos"],
+      rows:metrics && (metrics.serie || []).map(day => [day.data || day.dataBR, day.faturamento, day.comparecimentos, day.faltas, day.cancelamentos]),
+    } : {
+      id:"series", title:"Projeção financeira", type:"Financeiro", period:"Junho de 2026 · exemplo",
+      headers:["Métrica", "Valor"],
+      rows:[["Faturamento projetado (R$)", 12800], ["Ticket médio (R$)", 66.40], ["Recorrência", "74%"]],
     },
-  };
-
-  const relatorios=[
-    {titulo:"Relatório Mensal — Maio 2026", atualizado:"Hoje",  status:"pronto"},
-    {titulo:"Análise de Retenção — Q2",     atualizado:"Ontem", status:"pronto"},
-    {titulo:"Performance por Serviço",      atualizado:"Hoje",  status:"pronto"},
-    {titulo:"Score de Clientes — Histórico",atualizado:"Seg",   status:"pronto"},
-    {titulo:"Projeção Junho 2026",          atualizado:"—",     status:"gerando"},
   ];
-
-  const slug = (t)=>t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"");
-  const doCSV = (titulo)=>{
-    const d=datasets[titulo]; if(!d) return;
-    const ok=exportCSV(`${slug(titulo)}.csv`, d.headers, d.rows);
-    toast(ok?`CSV exportado: ${titulo}`:"Falha ao exportar CSV", ok?A.green:A.red, ok?"check":"warning");
+  const statusOf = report => report.rows
+    ? (report.rows.length ? "Pronto" : "Sem registros")
+    : pending ? "Preparando" : "Indisponível";
+  const ready = reports.filter(report => statusOf(report) === "Pronto").length;
+  const deliver = (report, format) => {
+    if (!report.rows?.length) return;
+    const filename = report.title.toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "")
+      .replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    const ok = format === "CSV"
+      ? exportCSV(`${filename}.csv`, report.headers, report.rows)
+      : exportPDF(report.title, report.headers, report.rows);
+    setFeedback({ id:report.id, error:!ok, message:ok
+      ? (format === "CSV" ? "Download do CSV iniciado." : "Janela de impressão aberta. Escolha Salvar como PDF para gerar o arquivo.")
+      : (format === "CSV" ? "Não foi possível exportar o CSV. Tente novamente." : "Não foi possível abrir a impressão. Permita pop-ups para este painel e tente novamente.") });
+    if (ok) setFormats(null);
   };
-  const doPDF = (titulo)=>{
-    const d=datasets[titulo]; if(!d) return;
-    const ok=exportPDF(titulo, d.headers, d.rows);
-    toast(ok?`PDF aberto p/ impressão: ${titulo}`:"Pop-up bloqueado — libere para gerar PDF", ok?A.cyan:A.amber, ok?"reports":"warning");
-  };
+  const showFeedback = id => feedback?.id === id &&
+    <p className={feedback.error ? "aq-form-error" : "aq-business-note"} role={feedback.error ? "alert" : "status"}>{feedback.message}</p>;
 
   return (
-    <div style={{display:"flex",flexDirection:"column",gap:S.lg}}>
-      {resumo && (
-        <Card>
-          <SectionHead title={`Resumo do mês · ${resumo.mes}`} sub={resumo.resumo}/>
-          <div style={{display:"flex",gap:S.md,flexWrap:"wrap"}}>
-            {[{l:"Faturamento",v:`R$ ${Number(resumo.faturamento).toLocaleString("pt-BR")}`,c:A.green},
-              {l:"Atendimentos",v:resumo.atendimentos,c:A.cyan},
-              {l:"Ticket médio",v:`R$ ${Number(resumo.ticket).toLocaleString("pt-BR")}`,c:A.blue},
-              {l:"Faltas",v:resumo.faltas,c:A.amber},
-              {l:"Cancelados",v:resumo.cancelados,c:A.textSec}].map((st,i)=>(
-              <div key={i} style={{flex:1,minWidth:110}}>
-                <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:4}}>{st.l}</div>
-                <div style={{color:st.c,fontSize:20,fontWeight:800,fontFamily:SHARED.fontMono}}>{st.v}</div>
-              </div>
-            ))}
-          </div>
-          <div style={{display:"flex",gap:S.lg,flexWrap:"wrap",marginTop:S.md}}>
-            <div style={{flex:1,minWidth:180}}>
-              <div style={{color:A.textMuted,fontSize:10,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:6}}>Top serviços</div>
-              {(resumo.topServicos||[]).map((s,i)=>(<div key={i} style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"2px 0",color:A.textSec}}><span>{s.servico}</span><span>{s.qtd}</span></div>))}
-              {(!resumo.topServicos||!resumo.topServicos.length)&&<div style={{fontSize:11,color:A.textMuted}}>Sem dados no mês.</div>}
-            </div>
-            <div style={{flex:1,minWidth:180}}>
-              <div style={{color:A.textMuted,fontSize:10,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:6}}>Top clientes</div>
-              {(resumo.topClientes||[]).map((s,i)=>(<div key={i} style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"2px 0",color:A.textSec}}><span>{s.cliente}</span><span>R$ {Number(s.gasto).toLocaleString("pt-BR")}</span></div>))}
-              {(!resumo.topClientes||!resumo.topClientes.length)&&<div style={{fontSize:11,color:A.textMuted}}>Sem dados no mês.</div>}
-            </div>
-          </div>
-        </Card>
-      )}
-      <div style={{display:"flex",gap:S.md}}>
-        {[{l:"Gerados",v:"24",c:A.blue},{l:"Este mês",v:"8",c:A.cyan},{l:"Exportações",v:"12",c:A.green}].map((st,i)=>(
-          <Card key={i} style={{flex:1}}>
-            <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:4}}>{st.l}</div>
-            <div style={{color:st.c,fontSize:22,fontWeight:800,fontFamily:SHARED.fontMono}}>{st.v}</div>
-          </Card>
-        ))}
-        <Card style={{flex:2}}>
-          <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:8}}>Exportar tudo</div>
-          <div style={{display:"flex",gap:6}}>
-            <Btn variant="secondary" size="sm" onClick={()=>{
-              const headers=["Relatório","Tipo","Linhas"];
-              const rows=Object.entries(datasets).map(([t,d])=>[t,d.tipo,d.rows.length]);
-              exportCSV("aquino_relatorios_indice.csv", headers, rows);
-              toast("Índice de relatórios exportado (CSV)", A.green, "check");
-            }}><Ico n="reports" size={11} color={A.textSec}/>Índice CSV</Btn>
-            <Btn variant="secondary" size="sm" onClick={()=>doCSV("Relatório Mensal — Maio 2026")}>Financeiro CSV</Btn>
-            <Btn variant="secondary" size="sm" onClick={()=>doCSV("Análise de Retenção — Q2")}>CRM CSV</Btn>
-          </div>
-        </Card>
-      </div>
-      <Card pad={false}>
-        <div style={{padding:`${S.sm}px ${S.xl}px`,borderBottom:`1px solid ${A.border}`,display:"flex",gap:12}}>
-          {["Relatório","Tipo","Atualizado","Status",""].map((h,i)=>(
-            <div key={i} style={{color:A.textMuted,fontSize:9.5,fontWeight:600,letterSpacing:"0.06em",textTransform:"uppercase",flex:i===0?2:1}}>{h}</div>
-          ))}
+    <div className="aq-page aq-business aq-reports">
+      <header className="aq-page-head"><div><h1>Relatórios</h1><p>{ready} disponíveis para exportação{!connected && " · dados de demonstração"}</p></div>
+        {connected && <button type="button" className="aq-btn" onClick={retry} disabled={pending}>Atualizar dados</button>}
+      </header>
+      {month && <BusinessPanel title="Resumo do mês" description={monthLabel}>
+        <BusinessMetrics label="Resumo mensal" items={[
+          { label:"Faturamento", value:moneyBRL.format(month.faturamento) }, { label:"Atendimentos", value:month.atendimentos },
+          { label:"Ticket médio", value:moneyBRL.format(month.ticket) }, { label:"Faltas e cancelamentos", value:`${month.faltas} · ${month.cancelados}` },
+        ]}/>
+        <div className="aq-business-columns aq-report-rankings">
+          <div><h3>Serviços mais realizados</h3><dl className="aq-business-facts">
+            {(month.topServicos || []).map(item => <div key={item.servico}><dt>{item.servico}</dt><dd>{item.qtd}</dd></div>)}
+          </dl>{!month.topServicos?.length && <p className="aq-business-note">Sem registros neste mês.</p>}</div>
+          <div><h3>Clientes por faturamento</h3><dl className="aq-business-facts">
+            {(month.topClientes || []).map(item => <div key={item.cliente}><dt>{item.cliente}</dt><dd>{moneyBRL.format(item.gasto)}</dd></div>)}
+          </dl>{!month.topClientes?.length && <p className="aq-business-note">Sem registros neste mês.</p>}</div>
         </div>
-        {relatorios.map((r,i)=>{
-          const d=datasets[r.titulo];
-          return (
-          <div key={i} style={{display:"flex",alignItems:"center",gap:12,padding:"13px 20px",borderBottom:i<relatorios.length-1?`1px solid ${A.border}`:"none"}}>
-            <div style={{flex:2}}>
-              <div style={{color:A.textPri,fontSize:12,fontWeight:600}}>{r.titulo}</div>
-              <div style={{color:A.textMuted,fontSize:9}}>{d?`${d.rows.length} linhas`:"—"}</div>
-            </div>
-            <div style={{flex:1}}><Badge color={A.blue}>{d?.tipo??"—"}</Badge></div>
-            <div style={{flex:1,color:A.textSec,fontSize:11}}>{r.atualizado}</div>
-            <div style={{flex:1}}>{r.status==="pronto"?<Badge color={A.green} dot>Pronto</Badge>:<Badge color={A.amber} dot>Gerando…</Badge>}</div>
-            <div style={{flex:1,display:"flex",gap:6}}>
-              <Btn variant="secondary" size="sm" disabled={r.status!=="pronto"} onClick={()=>doCSV(r.titulo)}>CSV</Btn>
-              <Btn variant="secondary" size="sm" disabled={r.status!=="pronto"} onClick={()=>doPDF(r.titulo)}>PDF</Btn>
-            </div>
+      </BusinessPanel>}
+      <BusinessPanel title="Arquivos disponíveis">
+        <div className="aq-report-toolbar">
+          <button type="button" className="aq-btn" onClick={() => deliver({
+            id:"index", title:"Índice de relatórios", headers:["Relatório", "Tipo", "Período ou origem", "Estado", "Linhas"],
+            rows:reports.map(item => [item.title, item.type, item.period, statusOf(item), item.rows?.length ?? ""]),
+          }, "CSV")}><Ico n="reports" size={17}/>Baixar índice CSV</button>
+          <button type="button" className="aq-btn" onClick={() => deliver(reports[0], "CSV")} disabled={statusOf(reports[0]) !== "Pronto"}>Financeiro CSV</button>
+          <button type="button" className="aq-btn" onClick={() => deliver(reports[1], "CSV")} disabled={statusOf(reports[1]) !== "Pronto"}>CRM CSV</button>
+        </div>
+        {showFeedback("index")}
+        <ul className="aq-report-list">
+          {reports.map(item => {
+            const status = statusOf(item);
+            return <li key={item.id}>
+              <div><strong>{item.title}</strong><small>{item.type} · {item.period}{item.rows && ` · ${item.rows.length} linhas`}</small>
+                {item.remote && errors.includes(item.remote) && <p className="aq-form-error" role="status">Falha na última atualização.</p>}
+                {feedback?.error !== true && showFeedback(item.id)}
+              </div>
+              <span className="aq-business-chip" data-state={status}>{status}</span>
+              {status === "Pronto" && <button type="button" className="aq-btn" aria-haspopup="dialog" aria-label={`Exportar ${item.title}`} onClick={() => {
+                setFeedback(null);
+                setFormats(item);
+              }}>Exportar</button>}
+              {status === "Indisponível" && <button type="button" className="aq-btn" onClick={retry}>Tentar novamente</button>}
+              {formats?.id !== item.id && feedback?.error === true && showFeedback(item.id)}
+            </li>;
+          })}
+        </ul>
+      </BusinessPanel>
+      {formats && <AdminDialog title={`Exportar ${formats.title}`} variant="aq-export-dialog" onClose={() => setFormats(null)}>
+        <div className="aq-dialog-body">
+          <p className="aq-form-note">{formats.period} · {formats.rows.length} linhas</p>
+          {showFeedback(formats.id)}
+          <div className="aq-business-actions">
+            <button type="button" className="aq-btn aq-primary" onClick={() => deliver(formats, "CSV")}>Baixar CSV</button>
+            <button type="button" className="aq-btn" onClick={() => deliver(formats, "PDF")}>Imprimir / salvar PDF</button>
           </div>
-        );})}
-      </Card>
+        </div>
+      </AdminDialog>}
     </div>
   );
 };

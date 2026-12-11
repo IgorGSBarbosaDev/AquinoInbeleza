@@ -11,6 +11,7 @@ import TECNOLOGIA from "./data/technologyMilestones.json";
 import ESPACO from "./data/spaceExploration.json";
 import AMBIENTE from "./data/environmentalEvents.json";
 import FRASES from "./data/quotes.json";
+import "./public-pages.css";
 
 /* ════════════════════════════════════════════════════════════════════════
    AQUINO · Portal do Cliente (agendamento + área do cliente)
@@ -204,7 +205,7 @@ const THEMES = {
   dark: {
     name:"dark",
     bg:"#0A0A0B", bg1:"#141416", card:"#161618", card2:"#1d1d20", line:"#2a2a2e",
-    ink:"#FFFFFF", ink2:"#D8D2C8", muted:"#8C8475",
+    ink:"#FAF6EF", ink2:"#D8D2C8", muted:"#A9A297",
     brass:"#C18A3D", brassDeep:"#9C6C25", brassTint:"rgba(193,138,61,0.12)", brassLine:"rgba(193,138,61,0.28)",
     wa:"#1FA855", ok:"#39B36B", danger:"#E0654A",
     shadowBtn:"0 12px 24px -8px rgba(193,138,61,.45)",
@@ -213,8 +214,8 @@ const THEMES = {
   light: {
     name:"light",
     bg:"#F6F1E9", bg1:"#EFE8DC", card:"#FFFFFF", card2:"#FBF7EF", line:"#E7DECF",
-    ink:"#19150F", ink2:"#3A342B", muted:"#8C8475",
-    brass:"#C18A3D", brassDeep:"#9C6C25", brassTint:"#F4EAD7", brassLine:"rgba(193,138,61,0.40)",
+    ink:"#19150F", ink2:"#3A342B", muted:"#6F6354",
+    brass:"#89581E", brassDeep:"#754B19", brassTint:"#F4EAD7", brassLine:"rgba(137,88,30,0.40)",
     wa:"#1FA855", ok:"#2F8F5B", danger:"#C0492F",
     shadowBtn:"0 12px 24px -8px rgba(193,138,61,.55)",
     ...FONTS,
@@ -870,31 +871,20 @@ const fidelidadeView = (cli, localVisitas) => {
 const Shell = ({ children, step, total, onToggleTema }) => {
   const T = useT();
   return (
-    <div style={{minHeight:"100dvh",background:T.bg,fontFamily:T.sans,color:T.ink,display:"flex",flexDirection:"column",alignItems:"center",transition:"background .3s, color .3s"}}>
-      <style>{`
-        @keyframes aqUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
-        /* Reserva o espaço da barra de rolagem mesmo quando a tela é curta.
-           Sem isso, telas curtas (ex.: Histórico vazio) perdem a barra, a
-           janela alarga ~15px e a BottomNav (centralizada) "pula" pro lado. */
-        html{scrollbar-gutter:stable;overflow-y:scroll}
-        *{box-sizing:border-box}
-        .aq-btn:active{transform:scale(.98)}
-        .aq-card-pick{transition:all .18s cubic-bezier(.4,0,.2,1)}
-        .aq-card-pick:active{transform:scale(.985)}
-      `}</style>
-      <div style={{width:"100%",maxWidth:460,padding:"0 0 40px",animation:"aqUp .35s cubic-bezier(.22,1,.36,1)",position:"relative"}}>
+    <main className="aq-booking-shell">
+      <div className="aq-booking-controls">
         {onToggleTema && <TemaToggle onToggle={onToggleTema} />}
         <IdiomaToggle />
-        {typeof step==="number" && (
-          <div style={{display:"flex",gap:5,padding:"16px 22px 0"}}>
-            {Array.from({length:total}).map((_,i)=>(
-              <div key={i} style={{flex:1,height:4,borderRadius:99,background:i<=step?T.brass:T.line,transition:"background .3s"}}/>
-            ))}
-          </div>
-        )}
-        {children}
       </div>
-    </div>
+      {typeof step==="number" && (
+        <div className="aq-booking-progress" aria-hidden="true">
+          {Array.from({length:total}).map((_,i)=>(
+            <span key={i} style={{background:i<=step?T.brass:T.line}} />
+          ))}
+        </div>
+      )}
+      {children}
+    </main>
   );
 };
 
@@ -902,25 +892,20 @@ const TemaToggle = ({ onToggle }) => {
   const T = useT();
   const escuro = T.name === "dark";
   return (
-    <button onClick={onToggle} aria-label="Alternar tema" className="aq-btn" style={{
-      position:"absolute",top:14,right:16,zIndex:50,width:40,height:40,borderRadius:12,cursor:"pointer",
-      border:`1px solid ${T.line}`,background:T.card,color:T.brass,fontSize:18,display:"flex",alignItems:"center",justifyContent:"center",
-      transition:"all .2s",
-    }}>{escuro ? "☀" : "☾"}</button>
+    <button type="button" onClick={onToggle} aria-label="Alternar tema" className="aq-booking-control">
+      <Icon name={escuro ? "sun" : "moon"} size={19} />
+    </button>
   );
 };
 // Botão de idioma: mostra a bandeira atual e cicla para o próximo idioma ao tocar.
 const IdiomaToggle = () => {
-  const T = useT();
   const idioma = useIdioma();
   const i = Math.max(0, IDIOMAS.findIndex(x=>x.cod===idioma));
   const trocar = () => { const prox = IDIOMAS[(i+1) % IDIOMAS.length]; window.dispatchEvent(new CustomEvent("aq-set-idioma", { detail: prox.cod })); };
   return (
-    <button onClick={trocar} aria-label="Mudar idioma" title={IDIOMAS[i].nome} className="aq-btn" style={{
-      position:"absolute",top:14,right:64,zIndex:50,height:40,padding:"0 10px",borderRadius:12,cursor:"pointer",gap:5,
-      border:`1px solid ${T.line}`,background:T.card,color:T.ink,fontSize:15,display:"flex",alignItems:"center",justifyContent:"center",
-      transition:"all .2s",fontFamily:T.sans,fontWeight:700,
-    }}>{IDIOMAS[i].flag}<span style={{fontSize:11,color:T.muted}}>{IDIOMAS[i].cod.toUpperCase()}</span></button>
+    <button type="button" onClick={trocar} aria-label="Mudar idioma" title={IDIOMAS[i].nome} className="aq-booking-control">
+      <span aria-hidden="true">{IDIOMAS[i].flag}</span>{IDIOMAS[i].cod.toUpperCase()}
+    </button>
   );
 };
 
@@ -928,9 +913,9 @@ const Header = ({ titulo, sub, onBack }) => {
   const T = useT();
   const idioma = useIdioma();
   return (
-    <div style={{padding:"20px 22px 8px"}}>
+    <div className="aq-booking-heading">
       {onBack && (
-        <button onClick={onBack} className="aq-btn" style={{border:"none",background:"none",color:T.muted,fontSize:14,cursor:"pointer",padding:"4px 0",marginBottom:8,fontFamily:T.sans}}>
+        <button type="button" onClick={onBack} className="aq-booking-back">
           {traduzir(idioma,"voltar")}
         </button>
       )}
@@ -940,15 +925,9 @@ const Header = ({ titulo, sub, onBack }) => {
   );
 };
 
-const Primary = ({ children, onClick, disabled }) => {
-  const T = useT();
+const Primary = ({ children, onClick, disabled, type = "button" }) => {
   return (
-    <button onClick={onClick} disabled={disabled} className="aq-btn" style={{
-      width:"100%",padding:"16px",borderRadius:13,border:"none",cursor:disabled?"not-allowed":"pointer",
-      background:disabled?T.line:`linear-gradient(150deg,${T.brass},${T.brassDeep})`,
-      color:disabled?T.muted:"#fff",fontSize:16,fontWeight:700,fontFamily:T.sans,
-      boxShadow:disabled?"none":T.shadowBtn,transition:"all .2s",
-    }}>{children}</button>
+    <button type={type} onClick={onClick} disabled={disabled} className="aq-booking-primary">{children}</button>
   );
 };
 
@@ -1027,30 +1006,28 @@ const DependentesEditor = ({ deps, setDeps }) => {
 
 
 const Bottom = ({ children, comBarra }) => {
-  const T = useT();
-  // Quando há BottomNav fixa no rodapé, o botão Continuar sobe 70px pra
-  // ficar acima dela (R4). Sem barra, mantém o comportamento original.
   return (
-    <div style={{padding:"12px 22px 0",position:"sticky",bottom: comBarra ? 70 : 0,background:`linear-gradient(to top, ${T.bg} 70%, transparent)`,paddingBottom:16}}>{children}</div>
+    <div className="aq-booking-bottom" data-with-nav={comBarra || undefined}>{children}</div>
   );
 };
 
 // ícones de linha (monocromáticos, herdam a cor do pai) — visual premium
 const Icon = ({ name, size=20, stroke=1.8 }) => {
-  const c = { width:size, height:size, viewBox:"0 0 24 24", fill:"none", stroke:"currentColor", strokeWidth:stroke, strokeLinecap:"round", strokeLinejoin:"round" };
+  const c = { width:size, height:size, viewBox:"0 0 24 24", fill:"none", stroke:"currentColor", strokeWidth:stroke, strokeLinecap:"round", strokeLinejoin:"round", "aria-hidden":true };
   switch (name) {
     case "home":     return <svg {...c}><path d="M4 11l8-7 8 7"/><path d="M6 10v9h12v-9"/></svg>;
     case "calendar": return <svg {...c}><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 9.5h16M8 3v4M16 3v4"/></svg>;
     case "clock":    return <svg {...c}><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>;
     case "user":     return <svg {...c}><circle cx="12" cy="9" r="3.4"/><path d="M5.5 20c0-3.6 3-5.6 6.5-5.6s6.5 2 6.5 5.6"/></svg>;
     case "scissors": return <svg {...c}><circle cx="6.4" cy="6.4" r="2.2"/><circle cx="6.4" cy="17.6" r="2.2"/><path d="M8.3 7.7 19 17.4M8.3 16.3 19 6.6"/></svg>;
+    case "sun":      return <svg {...c}><circle cx="12" cy="12" r="3.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>;
+    case "moon":     return <svg {...c}><path d="M20.5 14a8.5 8.5 0 0 1-10.5-10.5A8.5 8.5 0 1 0 20.5 14Z"/></svg>;
     default: return null;
   }
 };
 
 // barra de navegação inferior — FIXA na base do celular, centralizada na coluna
 const BottomNav = ({ ativo, onNav }) => {
-  const T = useT();
   const idioma = useIdioma();
   const t = (k) => traduzir(idioma, k);
   const tabs = [
@@ -1060,17 +1037,17 @@ const BottomNav = ({ ativo, onNav }) => {
     { id:PERFIL, icon:"user",     label:t("nav_perfil")  },
   ];
   return (
-    <div style={{position:"fixed",bottom:0,left:"50%",transform:"translateX(-50%)",width:"100%",maxWidth:460,background:T.card,borderTop:`1px solid ${T.line}`,display:"flex",justifyContent:"space-around",padding:"10px 0 calc(12px + env(safe-area-inset-bottom, 0px))",zIndex:50,boxShadow:T.name==="dark"?"0 -6px 20px rgba(0,0,0,.35)":"0 -6px 20px rgba(0,0,0,.06)"}}>
+    <nav className="aq-booking-nav">
       {tabs.map(t=>{
         const on = ativo===t.id;
         return (
-          <button key={t.id} onClick={()=>onNav(t.id)} className="aq-btn" style={{background:"none",border:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:4,color:on?T.brass:T.muted,fontFamily:T.sans,padding:"2px 14px"}}>
+          <button type="button" key={t.id} onClick={()=>onNav(t.id)} aria-current={on ? "page" : undefined}>
             <Icon name={t.icon} size={21} stroke={on?2:1.7} />
-            <span style={{fontSize:10,fontWeight:on?700:500}}>{t.label}</span>
+            <span>{t.label}</span>
           </button>
         );
       })}
-    </div>
+    </nav>
   );
 };
 
@@ -1354,6 +1331,7 @@ function Portal() {
 
   // ── Passo 0: telefone ──
   const avancarTelefone = async () => {
+    if (!aceito || verificando) return;
     const limpo = numeroFinal(ddi, tel);
     const minOk = ddi==="55" ? telLimpo(tel).length>=10 : telLimpo(tel).length>=6;
     if (!minOk) { setErro(t("t0_tel_inval")); return; }
@@ -1609,39 +1587,36 @@ function Portal() {
   if (step===0) return (
     <>
     <Shell onToggleTema={onToggleTema}>
-      <div style={{padding:"54px 22px 0",textAlign:"center"}}>
-        <img src="/logo-a.png" alt="AQUINO" width="78" height="78" style={{display:"block",margin:"0 auto 12px",filter: T.name==="dark" ? "drop-shadow(0 0 16px rgba(193,138,61,.55))" : "drop-shadow(0 6px 12px rgba(0,0,0,.20))"}}/>
-        <div style={{fontFamily:"'Cinzel', "+T.serif,fontSize:33,fontWeight:700,letterSpacing:"0.06em",color:T.ink}}>{BARBEARIA.nome}</div>
-        <div style={{color:T.brass,fontSize:13,fontWeight:600,letterSpacing:"0.16em",textTransform:"uppercase",marginTop:2}}>{BARBEARIA.sub}</div>
+      <div className="aq-booking-brand">
+        <img src="/logo-a.png" alt="" width="60" height="60" />
+        <div>{BARBEARIA.nome}<small>{BARBEARIA.sub}</small></div>
       </div>
-      <div style={{padding:"32px 22px 0"}}>
+      <form className="aq-booking-entry" onSubmit={(e)=>{e.preventDefault();avancarTelefone();}}>
         <h1 style={{fontFamily:T.serif,fontWeight:600,fontSize:24,margin:"0 0 6px",lineHeight:1.2,color:T.ink}}>{t("t0_titulo")}</h1>
         <p style={{color:T.muted,fontSize:14,margin:"0 0 22px"}}>{t("t0_sub")}</p>
-        <label style={{fontSize:13,fontWeight:600,color:T.ink2}}>{t("t0_label")}</label>
+        <label htmlFor="aq-portal-phone" style={{fontSize:14,fontWeight:600,color:T.ink2}}>{t("t0_label")}</label>
         <div style={{display:"flex",gap:8,marginTop:8}}>
-          <div style={{position:"relative",flexShrink:0}}>
+          <div className="aq-booking-ddi">
             <select
               value={Math.max(0, PAISES.findIndex(p=>p.iso===paisIso))}
               onChange={(e)=>{ const p = PAISES[Number(e.target.value)]; setDdi(p.ddi); setPaisIso(p.iso); setTel(p.ddi==="55"?maskTel(telLimpo(tel)):telLimpo(tel)); }}
-              aria-label="País / DDI"
-              style={{appearance:"none",WebkitAppearance:"none",maxWidth:128,height:"100%",padding:"15px 26px 15px 14px",fontSize:16,borderRadius:13,border:`1.5px solid ${T.line}`,background:T.card,fontFamily:T.sans,color:T.ink,outline:"none",cursor:"pointer"}}>
+              aria-label="País / DDI">
               {PAISES.map((p,i)=>(<option key={i} value={i}>{flagEmoji(p.iso)} {p.nome} +{p.ddi}</option>))}
             </select>
-            <span style={{position:"absolute",right:9,top:"50%",transform:"translateY(-50%)",pointerEvents:"none",color:T.muted,fontSize:11}}>▼</span>
+            <span aria-hidden="true">{flagEmoji(paisIso)} +{ddi}<small>▾</small></span>
           </div>
           <input
+            id="aq-portal-phone" autoComplete="tel-national" aria-invalid={erro ? true : undefined} aria-describedby={erro ? "aq-portal-phone-error" : undefined}
             value={tel} onChange={(e)=>setTel(ddi==="55"?maskTel(e.target.value):telLimpo(e.target.value).slice(0,15))} type="tel" inputMode="numeric"
-            placeholder={ddi==="55"?t("t0_ph_br"):t("t0_ph_intl")} autoFocus
+            placeholder={ddi==="55"?t("t0_ph_br"):t("t0_ph_intl")}
             style={{flex:1,minWidth:0,padding:"15px 16px",fontSize:17,borderRadius:13,border:`1.5px solid ${T.line}`,background:T.card,fontFamily:T.sans,outline:"none",color:T.ink}}
             onFocus={(e)=>e.target.style.borderColor=T.brass}
             onBlur={(e)=>e.target.style.borderColor=T.line}
-            onKeyDown={(e)=>e.key==="Enter"&&avancarTelefone()}
           />
         </div>
         {ddi!=="55" && <div style={{fontSize:11,color:T.muted,marginTop:6}}>{flagEmoji(paisIso)} {t("t0_ddi_aviso")} +{ddi} {t("t0_ddi_fim")}</div>}
-        {erro && <div style={{color:T.danger,fontSize:13,marginTop:8}}>{erro}</div>}
-      </div>
-      <Bottom>
+        {erro && <div id="aq-portal-phone-error" role="alert" style={{color:T.danger,fontSize:13,marginTop:8}}>{erro}</div>}
+        <div className="aq-booking-consent">
         <label style={{display:"flex",alignItems:"flex-start",gap:10,margin:"0 0 14px",cursor:"pointer",textAlign:"left"}}>
           <input type="checkbox" checked={aceito} onChange={(e)=>setAceito(e.target.checked)}
             style={{width:20,height:20,marginTop:1,accentColor:T.brass,flexShrink:0,cursor:"pointer"}}/>
@@ -1659,8 +1634,9 @@ function Portal() {
               style={{background:"none",border:"none",padding:0,color:T.muted,textDecoration:"underline",cursor:"pointer",fontSize:11,fontFamily:T.sans}}>{lbl}</button>
           ))}
         </div>
-        <Primary onClick={avancarTelefone} disabled={(ddi==="55"?telLimpo(tel).length<10:telLimpo(tel).length<6) || !aceito || verificando}>{verificando?t("t0_verificando"):t("continuar")}</Primary>
-      </Bottom>
+        <Primary type="submit" disabled={(ddi==="55"?telLimpo(tel).length<10:telLimpo(tel).length<6) || !aceito || verificando}>{verificando?t("t0_verificando"):t("continuar")}</Primary>
+        </div>
+      </form>
     </Shell>
     {legalModal && <LegalModal tipo={legalModal} onClose={()=>setLegalModal(null)} />}
     </>
@@ -1969,18 +1945,15 @@ function Portal() {
         </div>
       )}
       <div style={{padding:"10px 22px 0",fontSize:12,color:T.muted}}>{t("t1_multi_hint")}</div>
-      <div style={{padding:"8px 22px 0",display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+      <div className="aq-booking-options">
         {servicos.map(sv=>{
           const sel = servArr.some(s=>s.id===sv.id);
           return (
-            <div key={sv.id} className="aq-card-pick" onClick={()=>setServSel(prev=>{ const arr=Array.isArray(prev)?prev:(prev?[prev]:[]); return arr.some(s=>s.id===sv.id) ? arr.filter(s=>s.id!==sv.id) : [...arr, sv]; })} style={{
-              padding:"14px",borderRadius:14,cursor:"pointer",background:T.card,
-              border:`1.5px solid ${sel?T.brass:T.line}`,boxShadow:sel?"0 8px 20px -12px rgba(193,138,61,.6)":"none",
-            }}>
-              <div style={{fontWeight:700,fontSize:14,lineHeight:1.25,color:T.ink}}>{sel?"✓ ":""}{sv.nome}</div>
-              <div style={{color:T.muted,fontSize:12,marginTop:6}}>{sv.duracao} min</div>
-              <div style={{color:T.brass,fontWeight:700,fontSize:15,marginTop:2}}>{money(sv.preco)}</div>
-            </div>
+            <button type="button" key={sv.id} aria-pressed={sel} onClick={()=>setServSel(prev=>{ const arr=Array.isArray(prev)?prev:(prev?[prev]:[]); return arr.some(s=>s.id===sv.id) ? arr.filter(s=>s.id!==sv.id) : [...arr, sv]; })}>
+              <strong>{sv.nome}</strong>
+              <span>{sv.duracao} min</span>
+              <b>{money(sv.preco)}</b>
+            </button>
           );
         })}
       </div>
@@ -2017,16 +1990,15 @@ function Portal() {
           const sel = barbSel && barbSel.id===b.id;
           const iniciais = b.nome.split(" ").map(p=>p[0]).slice(0,2).join("").toUpperCase();
           return (
-            <div key={b.id} className="aq-card-pick" onClick={()=>setBarbSel(b)} style={{
-              padding:"14px",borderRadius:14,cursor:"pointer",background:T.card,display:"flex",alignItems:"center",gap:12,
-              border:`1.5px solid ${sel?T.brass:T.line}`,boxShadow:sel?"0 8px 20px -12px rgba(193,138,61,.6)":"none",
+            <button type="button" key={b.id} className="aq-booking-barber" aria-pressed={sel} onClick={()=>setBarbSel(b)} style={{
+              background:sel?T.brassTint:T.card, borderColor:sel?T.brass:T.line,
             }}>
               <div style={{width:44,height:44,borderRadius:"50%",background:`linear-gradient(135deg,#D8C39C,#B07F37)`,display:"flex",alignItems:"center",justifyContent:"center",color:"#fff",fontWeight:700,fontSize:15,flexShrink:0}}>{iniciais}</div>
               <div style={{flex:1}}><div style={{fontWeight:700,fontSize:15,color:T.ink}}>{b.nome}</div></div>
               <div style={{width:22,height:22,borderRadius:"50%",border:`2px solid ${sel?T.brass:T.line}`,display:"flex",alignItems:"center",justifyContent:"center"}}>
                 {sel&&<div style={{width:11,height:11,borderRadius:"50%",background:T.brass}}/>}
               </div>
-            </div>
+            </button>
           );
         })}
       </div>
@@ -2056,13 +2028,10 @@ function Portal() {
             if (!cell) return <div key={i}/>;
             const sel = dataSel && isoDate(dataSel)===isoDate(cell.d);
             return (
-              <div key={i} onClick={()=>!cell.disabled && setDataSel(cell.d)} style={{
-                aspectRatio:"1/1",display:"flex",alignItems:"center",justifyContent:"center",borderRadius:10,
-                cursor:cell.disabled?"default":"pointer",fontSize:14,fontWeight:sel?700:500,
-                background:sel?`linear-gradient(150deg,${T.brass},${T.brassDeep})`:(cell.disabled?"transparent":T.card),
-                border:`1.5px solid ${sel?T.brass:(cell.disabled?"transparent":T.line)}`,
-                color:cell.disabled?T.line:(sel?"#fff":T.ink),
-              }}>{cell.d.getDate()}</div>
+              <button type="button" key={i} className="aq-booking-date" disabled={cell.disabled} aria-pressed={Boolean(sel)}
+                aria-label={cell.d.toLocaleDateString(idioma, {dateStyle:"full"})} onClick={()=>setDataSel(cell.d)}>
+                {cell.d.getDate()}
+              </button>
             );
           })}
         </div>
@@ -2097,11 +2066,7 @@ function Portal() {
             {slots.map(h=>{
               const sel = horaSel===h;
               return (
-                <div key={h} className="aq-card-pick" onClick={()=>setHoraSel(h)} style={{
-                  padding:"12px 0",borderRadius:11,textAlign:"center",cursor:"pointer",fontWeight:600,fontSize:14,
-                  background:sel?`linear-gradient(150deg,${T.brass},${T.brassDeep})`:T.card,
-                  border:`1.5px solid ${sel?T.brass:T.line}`,color:sel?"#fff":T.ink,
-                }}>{h}</div>
+                <button type="button" key={h} className="aq-booking-slot" aria-pressed={sel} onClick={()=>setHoraSel(h)}>{h}</button>
               );
             })}
           </div>
@@ -2264,7 +2229,12 @@ export default function BookingPortal() {
   return (
     <ThemeCtx.Provider value={THEMES[tema]}>
       <IdiomaCtx.Provider value={idioma}>
-        <Portal />
+        <div className="aq-booking" data-theme={tema} lang={idioma}
+          style={{"--booking-bg":THEMES[tema].bg, "--booking-card":THEMES[tema].card, "--booking-line":THEMES[tema].line,
+            "--booking-ink":THEMES[tema].ink, "--booking-muted":THEMES[tema].muted, "--booking-accent":THEMES[tema].brass,
+            "--booking-tint":THEMES[tema].brassTint, fontFamily:THEMES[tema].sans}}>
+          <Portal />
+        </div>
       </IdiomaCtx.Provider>
     </ThemeCtx.Provider>
   );
