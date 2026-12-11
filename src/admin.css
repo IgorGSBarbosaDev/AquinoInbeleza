@@ -514,3 +514,108 @@ button.aq-preview-row:hover { background: var(--aq-hover); }
   .aq-metrics-card-header .aq-shadcn-card-action { grid-column: 1; grid-row: auto; justify-self: start; }
   .aq-metrics-funnel-row { grid-template-columns: minmax(80px, 104px) minmax(40px, 1fr) auto; }
 }
+
+/* Waitlist operations: keep response states and touch actions readable on narrow screens. */
+.aq-waitlist { gap: 16px; }
+.aq-waitlist-header { align-items: end; }
+.aq-waitlist-header h1 { font-size: 30px; }
+.aq-waitlist-header p { max-width: 62ch; margin: 6px 0 0; color: var(--aq-muted); }
+.aq-waitlist-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--aq-line);
+  border-radius: 10px;
+  background: var(--aq-rail);
+  color: var(--aq-ink);
+}
+.aq-waitlist-notice > svg { flex: none; margin-top: 2px; color: var(--aq-accent); }
+.aq-waitlist-notice p { min-width: 0; margin: 0; color: var(--aq-muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.aq-waitlist-notice-demo { background: color-mix(in srgb, var(--aq-accent) 8%, var(--aq-surface)); }
+.aq-waitlist-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-width: 0;
+  border: 1px solid var(--aq-line);
+  border-radius: 10px;
+  background: var(--aq-surface);
+}
+.aq-waitlist-summary > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; padding: 12px 16px; }
+.aq-waitlist-summary > div + div { border-left: 1px solid var(--aq-line); }
+.aq-waitlist-summary span { min-width: 0; color: var(--aq-muted); font-size: 12px; overflow-wrap: anywhere; }
+.aq-waitlist-summary strong { flex: none; color: var(--aq-ink); font-size: 18px; font-variant-numeric: tabular-nums; }
+.aq-waitlist-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(230px, 270px); align-items: start; gap: 16px; min-width: 0; }
+.aq-waitlist-panel, .aq-waitlist-rules { min-width: 0; border: 1px solid var(--aq-line); border-radius: 12px; background: var(--aq-surface); }
+.aq-waitlist-panel-head { padding: 16px; border-bottom: 1px solid var(--aq-line); }
+.aq-waitlist-panel-head h2 { margin: 0; color: var(--aq-ink); font-size: 17px; }
+.aq-waitlist-panel-head p { margin: 5px 0 0; color: var(--aq-muted); font-size: 12px; line-height: 1.4; }
+.aq-waitlist-groups { display: grid; min-width: 0; }
+.aq-waitlist-group { min-width: 0; }
+.aq-waitlist-group + .aq-waitlist-group { border-top: 1px solid var(--aq-line); }
+.aq-waitlist-group > h3 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 16px 8px; color: var(--aq-muted); font-size: 12px; font-weight: 650; }
+.aq-waitlist-group > h3 span { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding-inline: 5px; border-radius: 6px; background: var(--aq-faint); color: var(--aq-ink); font-size: 11px; font-variant-numeric: tabular-nums; }
+.aq-waitlist-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 16px; min-width: 0; padding: 14px 16px; border-top: 1px solid var(--aq-line); }
+.aq-waitlist-entry[data-state="notificado"] { background: color-mix(in srgb, var(--aq-accent) 6%, var(--aq-surface)); }
+.aq-waitlist-entry-main { min-width: 0; }
+.aq-waitlist-entry-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; min-width: 0; }
+.aq-waitlist-entry-heading h3 { min-width: 0; margin: 0; color: var(--aq-ink); font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.aq-waitlist-state { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; color: var(--aq-muted); font-size: 11px; line-height: 1.3; }
+.aq-waitlist-state[data-state="notificado"] { color: var(--aq-accent); }
+.aq-waitlist-state-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: currentColor; }
+.aq-waitlist-service { margin: 4px 0 8px; color: var(--aq-muted); font-size: 12px; overflow-wrap: anywhere; }
+.aq-waitlist-facts { display: flex; flex-wrap: wrap; gap: 7px 20px; margin: 0; }
+.aq-waitlist-facts > div { min-width: 0; }
+.aq-waitlist-facts dt { color: var(--aq-muted); font-size: 10px; line-height: 1.35; }
+.aq-waitlist-facts dd { margin: 2px 0 0; color: var(--aq-ink); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.aq-waitlist-deadline dd { color: var(--aq-accent); }
+.aq-waitlist-entry-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; min-width: 0; }
+.aq-waitlist-entry-actions .aq-btn { min-height: 44px; white-space: normal; }
+.aq-waitlist-stale-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 12px 16px; border-bottom: 1px solid var(--aq-line); color: var(--aq-danger); font-size: 12px; }
+.aq-waitlist-stale-error > svg { flex: none; }
+.aq-waitlist-stale-error > span { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.aq-waitlist-stale-error .aq-btn { flex: none; }
+.aq-waitlist-feedback { display: grid; justify-items: center; gap: 8px; padding: 34px 20px; text-align: center; }
+.aq-waitlist-feedback > svg { color: var(--aq-accent); }
+.aq-waitlist-feedback h3 { margin: 2px 0 0; color: var(--aq-ink); font-size: 15px; }
+.aq-waitlist-feedback p { max-width: 48ch; margin: 0; color: var(--aq-muted); font-size: 12px; line-height: 1.5; }
+.aq-waitlist-empty { padding-block: 40px; }
+.aq-waitlist-skeleton { display: grid; }
+.aq-waitlist-skeleton-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) 90px; align-items: center; gap: 12px; min-width: 0; padding: 16px; border-top: 1px solid var(--aq-line); }
+.aq-waitlist-skeleton-row > span, .aq-waitlist-skeleton-row i, .aq-waitlist-skeleton-row b { display: block; border-radius: 5px; background: var(--aq-hover); }
+.aq-waitlist-skeleton-row > span { width: 36px; height: 36px; border-radius: 50%; }
+.aq-waitlist-skeleton-row > div { display: grid; gap: 7px; min-width: 0; }
+.aq-waitlist-skeleton-row i:first-child { width: min(190px, 78%); height: 12px; }
+.aq-waitlist-skeleton-row i:last-child { width: min(260px, 92%); height: 9px; }
+.aq-waitlist-skeleton-row b { width: 90px; height: 34px; }
+.aq-waitlist-aside { display: grid; gap: 10px; min-width: 0; }
+.aq-waitlist-rules { overflow: hidden; }
+.aq-waitlist-rules summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 50px; padding: 12px 14px; color: var(--aq-ink); font-size: 13px; font-weight: 650; cursor: pointer; list-style: none; }
+.aq-waitlist-rules summary::-webkit-details-marker { display: none; }
+.aq-waitlist-rules summary::after { content: ""; width: 8px; height: 8px; flex: none; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg) translateY(-2px); transition: transform 160ms ease; }
+.aq-waitlist-rules[open] summary::after { transform: rotate(225deg) translate(-2px, -1px); }
+.aq-waitlist-rules summary:focus-visible { outline-offset: -3px; }
+.aq-waitlist-rules ul { display: grid; gap: 9px; margin: 0; padding: 0 16px 0 34px; color: var(--aq-muted); font-size: 12px; line-height: 1.45; }
+.aq-waitlist-rules li { padding-left: 2px; }
+.aq-waitlist-rules p { margin: 12px 16px; color: var(--aq-muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.aq-waitlist-refreshing { margin: 0; color: var(--aq-muted); font-size: 12px; }
+
+@media (max-width: 900px) {
+  .aq-waitlist-layout { grid-template-columns: minmax(0, 1fr); }
+  .aq-waitlist-aside { order: 2; }
+}
+@media (max-width: 580px) {
+  .aq-waitlist { gap: 12px; }
+  .aq-waitlist-header { align-items: flex-start; flex-direction: column; }
+  .aq-waitlist-header h1 { font-size: 26px; }
+  .aq-waitlist-header > button { width: 100%; }
+  .aq-waitlist-summary { grid-template-columns: minmax(0, 1fr); }
+  .aq-waitlist-summary > div { padding: 9px 12px; }
+  .aq-waitlist-summary > div + div { border-top: 1px solid var(--aq-line); border-left: 0; }
+  .aq-waitlist-entry { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 14px 12px; }
+  .aq-waitlist-entry-actions { justify-content: stretch; }
+  .aq-waitlist-entry-actions .aq-btn { width: 100%; }
+  .aq-waitlist-skeleton-row { grid-template-columns: 36px minmax(0, 1fr); padding-inline: 12px; }
+  .aq-waitlist-skeleton-row b { display: none; }
+}

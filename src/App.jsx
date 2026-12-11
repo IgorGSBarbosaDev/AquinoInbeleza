@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useId, createContext, useContext } from "react";
 import "./admin.css";
+import "./clientes-page.css";
 import {
   Card as ShadcnCard,
   CardAction as ShadcnCardAction,
@@ -2104,254 +2105,436 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
   const [filter, setFilter] = useState(initialFilter);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(null);
-  const [cliTab, setCliTab] = useState("ficha"); // v8: abas da ficha do cliente
-  // v5: importação de clientes via CSV
+  const [cliTab, setCliTab] = useState("ficha");
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
   const [importEnviando, setImportEnviando] = useState(false);
+  const [importError, setImportError] = useState("");
+  const [importStatus, setImportStatus] = useState("");
+  const [clientAction, setClientAction] = useState(null);
+  const [clientFeedback, setClientFeedback] = useState(null);
+  const searchRef = useRef(null);
+  const searchId = useId();
+
   const parseCSV = (txt) => {
-    const linhas = String(txt||"").split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+    const linhas = String(txt || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     if (!linhas.length) return [];
     let inicio = 0;
-    if (/nome|telefone|tel|email|nasc/i.test(linhas[0])) inicio = 1; // pula cabeçalho se houver
+    if (/nome|telefone|tel|email|nasc/i.test(linhas[0])) inicio = 1;
     const out = [];
-    for (let i=inicio;i<linhas.length;i++){
-      const cols = linhas[i].split(/[,;\t]/).map(s=>s.trim().replace(/^"|"$/g,""));
-      const nome = cols[0]||"", telefone = cols[1]||"", nascimento = cols[2]||"", email = cols[3]||"";
+    for (let i = inicio; i < linhas.length; i++) {
+      const cols = linhas[i].split(/[,;\t]/).map(s => s.trim().replace(/^"|"$/g, ""));
+      const nome = cols[0] || "", telefone = cols[1] || "", nascimento = cols[2] || "", email = cols[3] || "";
       if (nome || telefone) out.push({ nome, telefone, nascimento, email });
     }
     return out;
   };
+  const normalize = value => String(value ?? "").toLocaleLowerCase("pt-BR").normalize("NFD").replace(/\p{Diacritic}/gu, "");
+  const clientPhone = client => client?.telefone ?? client?.tel ?? "";
+  const nextAppointmentLabel = value => {
+    if (typeof value === "string" || typeof value === "number") return String(value || "—");
+    if (value && typeof value === "object") {
+      const parts = [value.data, value.horario, value.servico]
+        .filter(part => typeof part === "string" || typeof part === "number")
+        .map(part => String(part).trim())
+        .filter(Boolean);
+      return parts.length ? parts.join(" · ") : "—";
+    }
+    return "—";
+  };
+  const money = value => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Number(value) || 0);
+  const giveFeedback = (tone, text) => setClientFeedback({ tone, text });
+  const filters = [
+    { id: "todos", label: "Todos", count: DB.clientes.length },
+    { id: "vip", label: "VIP", count: DB.clientes.filter(c => c.nivel === "VIP").length },
+    { id: "risco", label: "Risco", count: DB.clientes.filter(c => BE.shouldFlagRisk(c)).length },
+    { id: "reativacao", label: "Reativar", count: DB.clientes.filter(c => BE.shouldSuggestRecurrence(c)).length },
+  ];
+  const matchesFilter = client => {
+    if (filter === "vip") return client.nivel === "VIP";
+    if (filter === "risco") return BE.shouldFlagRisk(client);
+    if (filter === "reativacao") return BE.shouldSuggestRecurrence(client);
+    return true;
+  };
+  const filtered = DB.clientes
+    .filter(matchesFilter)
+    .filter(client => !search || normalize(`${client.nome ?? ""} ${clientPhone(client)} ${client.nivel ?? ""}`).includes(normalize(search)));
+  const sel = selected == null ? null : DB.clientes.find(client => String(client.id) === String(selected)) || null;
+  const openClient = client => {
+    setClientFeedback(null);
+    setCliTab("ficha");
+    setSelected(client.id);
+  };
+  const closeDetails = () => {
+    setSelected(null);
+    setClientFeedback(null);
+  };
+  const resetSearchAndFilter = () => {
+    setSearch("");
+    setFilter("todos");
+    searchRef.current?.focus();
+  };
+  const refreshClientLocally = update => {
+    liveDataStore.set(current => current ? { ...current, clientes: update(current.clientes || []) } : current);
+  };
+
   const handleImportar = async () => {
     const clientes = parseCSV(importText);
-    if (!clientes.length) { toast("Cole ao menos 1 linha: nome,telefone,nascimento,email", A.amber, "warning"); return; }
-    if (!ENV.hasBackend) { toast("Conecte o backend (VITE_GAS_URL) para importar", A.amber, "warning"); return; }
+    if (!clientes.length) {
+      setImportStatus("");
+      setImportError("Cole ao menos uma linha com nome ou telefone. Confira o formato e tente novamente.");
+      return;
+    }
+    if (!ENV.hasBackend) {
+      setImportStatus("");
+      setImportError("O painel está em demonstração. Conecte o backend para importar clientes; seu texto foi mantido.");
+      return;
+    }
     setImportEnviando(true);
+    setImportError("");
+    setImportStatus("Importando clientes…");
     try {
       const r = await api.importarClientes(adminKeyStore.get(), clientes);
-      if (r && r.success) {
-        toast(`Importação: ${r.novos} novos · ${r.atualizados} atualizados${r.ignorados?` · ${r.ignorados} ignorados`:""} ✓ (recarregue p/ ver)`, A.green, "check");
-        setImportOpen(false); setImportText("");
-      } else toast((r&&r.error)?`Falha: ${r.error}`:"Não foi possível importar", A.amber, "warning");
-    } catch(e){ toast("Falha de rede ao importar", A.red, "warning"); }
-    setImportEnviando(false);
+      if (r?._demo) {
+        setImportStatus("");
+        setImportError("O painel está em demonstração. Nenhum cliente foi importado; conecte o backend e tente novamente.");
+      } else if (r?.success) {
+        const summary = `Importação concluída: ${Number(r.novos) || 0} novos · ${Number(r.atualizados) || 0} atualizados${r.ignorados ? ` · ${Number(r.ignorados)} ignorados` : ""}.`;
+        setImportStatus(summary);
+        setImportText("");
+        toast(summary, A.green, "check");
+        setImportOpen(false);
+      } else {
+        setImportStatus("");
+        setImportError(`Não foi possível importar os clientes. ${r?.error || "Confira os dados e a conexão do backend e tente novamente."}`);
+      }
+    } catch (error) {
+      setImportStatus("");
+      setImportError("Falha de conexão ao importar. Confira a internet e tente novamente; o conteúdo continua no campo.");
+    } finally {
+      setImportEnviando(false);
+    }
   };
-  const filters=[
-    {id:"todos",label:"Todos",count:DB.clientes.length},
-    {id:"vip",label:"VIP",count:DB.clientes.filter(c=>c.nivel==="VIP").length},
-    {id:"risco",label:"Risco",count:DB.clientes.filter(c=>BE.shouldFlagRisk(c)).length},
-    {id:"reativacao",label:"Reativar",count:DB.clientes.filter(c=>BE.shouldSuggestRecurrence(c)).length},
+
+  const handleRecurrence = async () => {
+    if (clientAction) return;
+    if (!ENV.hasBackend) {
+      giveFeedback("warning", "Demonstração: nenhum lembrete foi enviado. Conecte o backend para enviar pelo WhatsApp.");
+      return;
+    }
+    setClientAction("recurrence");
+    giveFeedback("pending", "Enviando lembrete…");
+    try {
+      const r = await api.enviarLembrete(clientPhone(sel) || null, sel.id);
+      if (r?._demo) giveFeedback("warning", "Demonstração: nenhum lembrete foi enviado. Conecte o backend para enviar pelo WhatsApp.");
+      else if (r?.success && r.enviado) giveFeedback("success", `Lembrete enviado para ${sel.nome}.`);
+      else if (r?.success) giveFeedback("warning", "O lembrete foi registrado, mas o WhatsApp não confirmou o envio. Confira a integração antes de tentar novamente.");
+      else giveFeedback("error", `Não foi possível enviar o lembrete. ${r?.error || "Confira a conexão e tente novamente."}`);
+    } catch (error) {
+      giveFeedback("error", "Falha de conexão ao enviar o lembrete. Confira a internet e tente novamente.");
+    } finally {
+      setClientAction(null);
+    }
+  };
+
+  const handleSignal = async () => {
+    if (clientAction) return;
+    if (!ENV.hasBackend) {
+      giveFeedback("warning", "Demonstração: nenhum sinal foi solicitado. Para cobrar, use um agendamento com valor definido.");
+      return;
+    }
+    const valor = Math.round(configStore.get()?.operacao?.sinalPct ?? 30);
+    setClientAction("signal");
+    giveFeedback("pending", "Verificando os dados do sinal…");
+    try {
+      const r = await api.enviarSinal(clientPhone(sel) || null, sel.id, valor);
+      if (r?._demo) giveFeedback("warning", "Demonstração: nenhum sinal foi solicitado. Para cobrar, use um agendamento com valor definido.");
+      else if (r?.info) giveFeedback("warning", "Para gerar a cobrança, abra um agendamento deste cliente com valor definido e solicite o sinal por lá.");
+      else if (r?.pix?.erro) giveFeedback("error", `Não foi possível gerar a cobrança. ${r.pix.erro}`);
+      else if (r?.success && r.enviado) giveFeedback("success", `Cobrança de sinal enviada para ${sel.nome}.`);
+      else if (r?.success && r.pix) giveFeedback("warning", "A cobrança foi criada, mas o WhatsApp não confirmou o envio. Confira a integração antes de tentar novamente.");
+      else giveFeedback("error", `Não foi possível solicitar o sinal. ${r?.error || "Confira os dados do agendamento e tente novamente."}`);
+    } catch (error) {
+      giveFeedback("error", "Falha de conexão ao solicitar o sinal. Confira a internet e tente novamente.");
+    } finally {
+      setClientAction(null);
+    }
+  };
+
+  const handleBlock = async () => {
+    if (clientAction) return;
+    if (!ENV.hasBackend) {
+      giveFeedback("error", "Bloqueio disponível quando o backend estiver conectado. Nenhuma alteração foi feita.");
+      return;
+    }
+    const action = sel.bloqueado ? "desbloquear" : "bloquear";
+    if (!window.confirm(`Deseja ${action} ${sel.nome}? Cliente bloqueado não consegue agendar pelo site.`)) return;
+    const key = adminKeyStore.get() || window.prompt("Informe a chave de admin para continuar:");
+    if (!key) {
+      giveFeedback("warning", "A ação foi cancelada porque a chave de admin não foi informada.");
+      return;
+    }
+    setClientAction("block");
+    giveFeedback("pending", `${sel.bloqueado ? "Desbloqueando" : "Bloqueando"} cliente…`);
+    try {
+      const blocked = !sel.bloqueado;
+      const r = await api.clienteBloquear(key, clientPhone(sel), blocked);
+      if (r?._demo) giveFeedback("error", "Demonstração: o bloqueio não foi alterado. Conecte o backend e tente novamente.");
+      else if (r?.success) {
+        const actualBlocked = typeof r.bloqueado === "boolean" ? r.bloqueado : blocked;
+        refreshClientLocally(clients => clients.map(client => String(client.id) === String(sel.id) ? { ...client, bloqueado: actualBlocked } : client));
+        giveFeedback("success", actualBlocked ? "Cliente bloqueado. Ele não consegue agendar pelo site." : "Cliente desbloqueado e liberado para agendar pelo site.");
+      } else giveFeedback("error", `Não foi possível atualizar o bloqueio. ${r?.error || "Confira a chave e tente novamente."}`);
+    } catch (error) {
+      giveFeedback("error", "Falha de conexão ao atualizar o bloqueio. Confira a internet e tente novamente.");
+    } finally {
+      setClientAction(null);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (clientAction) return;
+    if (!ENV.hasBackend) {
+      giveFeedback("error", "Exclusão disponível quando o backend estiver conectado. Nenhum dado foi removido.");
+      return;
+    }
+    const confirmed = window.confirm(`Excluir ${sel.nome} do cadastro?\n\nIsso remove a ficha do cliente, incluindo nome, contato e pontos. O histórico de agendamentos e o financeiro são mantidos.\n\nEssa ação não pode ser desfeita.`);
+    if (!confirmed) return;
+    const key = adminKeyStore.get() || window.prompt("Informe a chave de admin para continuar:");
+    if (!key) {
+      giveFeedback("warning", "A exclusão foi cancelada porque a chave de admin não foi informada.");
+      return;
+    }
+    const deletedName = sel.nome;
+    setClientAction("delete");
+    giveFeedback("pending", "Excluindo cadastro…");
+    try {
+      const r = await api.clienteExcluir(key, clientPhone(sel));
+      if (r?._demo) giveFeedback("error", "Demonstração: o cliente não foi excluído. Conecte o backend e tente novamente.");
+      else if (r?.success) {
+        refreshClientLocally(clients => clients.filter(client => String(client.id) !== String(sel.id)));
+        toast(`${deletedName} excluído do cadastro.`, A.green, "check");
+        setSelected(null);
+        setClientFeedback(null);
+        requestAnimationFrame(() => searchRef.current?.focus());
+      } else giveFeedback("error", `Não foi possível excluir o cadastro. ${r?.error || "Confira a chave e tente novamente."}`);
+    } catch (error) {
+      giveFeedback("error", "Falha de conexão ao excluir. Confira a internet e tente novamente.");
+    } finally {
+      setClientAction(null);
+    }
+  };
+
+  const handleRedeemPoints = async () => {
+    if (clientAction) return;
+    const value = window.prompt(`Quantos pontos deseja resgatar de ${sel.nome}? Saldo: ${sel.pontos || 0}`);
+    const points = Number.parseInt(value, 10);
+    if (!points || points < 1) return;
+    setClientAction("points");
+    giveFeedback("pending", "Registrando resgate de pontos…");
+    try {
+      const r = await api.pontosResgatar(adminKeyStore.get(), sel.id, points, "Resgate no painel");
+      if (r?._demo) giveFeedback("error", "Demonstração: os pontos não foram alterados. Conecte o backend e tente novamente.");
+      else if (r?.success) {
+        const saldo = Number(r.saldo);
+        const saldoAtual = r.saldo != null && Number.isFinite(saldo) ? saldo : Math.max(0, (Number(sel.pontos) || 0) - points);
+        refreshClientLocally(clients => clients.map(client => String(client.id) === String(sel.id) ? { ...client, pontos: saldoAtual } : client));
+        giveFeedback("success", `Resgate registrado. Saldo atualizado: ${saldoAtual} pontos.`);
+      } else giveFeedback("error", `Não foi possível resgatar os pontos. ${r?.error || "Confira o saldo e tente novamente."}`);
+    } catch (error) {
+      giveFeedback("error", "Falha de conexão ao resgatar pontos. Confira a internet e tente novamente.");
+    } finally {
+      setClientAction(null);
+    }
+  };
+
+  const summary = [
+    { label: "Ativos", value: DB.clientes.length },
+    { label: "VIPs", value: filters[1].count },
+    { label: "Em risco", value: filters[2].count },
+    { label: "Ticket médio", value: DB.mes?.ticket ? money(DB.mes.ticket) : "—" },
   ];
-  const filtered = DB.clientes
-    .filter(c=>{
-      if(filter==="vip")       return c.nivel==="VIP";
-      if(filter==="risco")     return BE.shouldFlagRisk(c);
-      if(filter==="reativacao")return BE.shouldSuggestRecurrence(c);
-      return true;
-    })
-    .filter(c=>!search||c.nome.toLowerCase().includes(search.toLowerCase()));
-  const sel=selected?DB.clientes.find(c=>c.id===selected):null;
+  const emptyLabel = DB.clientes.length === 0
+    ? "Ainda não há clientes cadastrados. Cole abaixo os dados CSV ou as linhas copiadas de uma planilha para começar."
+    : `Nenhum cliente encontrado em “${filters.find(item => item.id === filter)?.label || "Todos"}”${search ? ` para “${search}”` : ""}.`;
+
   return (
-    <div className="aq-row-stack" style={{display:"flex",gap:S.md}}>
-      <div style={{flex:1,minWidth:0,display:"flex",flexDirection:"column",gap:S.md}}>
-        <div style={{display:"flex",gap:S.md}}>
-          {[{label:"Ativos",v:String(DB.clientes.length),c:A.blue},{label:"VIPs",v:DB.clientes.filter(c=>c.nivel==="VIP").length,c:A.cyan},
-            {label:"Em risco",v:DB.clientes.filter(c=>BE.shouldFlagRisk(c)).length,c:A.red},{label:"Ticket médio",v:(DB.mes&&DB.mes.ticket)?`R$ ${Math.round(DB.mes.ticket)}`:"—",c:A.green}].map((st,i)=>(
-            <Card key={i} style={{flex:1}}>
-              <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:4}}>{st.label}</div>
-              <div style={{color:st.c,fontSize:20,fontWeight:800,fontFamily:SHARED.fontMono}}>{st.v}</div>
-            </Card>
-          ))}
+    <div className="aq-page aq-clients">
+      <header className="aq-page-head aq-clients-head">
+        <div>
+          <h1>Clientes</h1>
+          <p>Encontre cadastros, acompanhe o relacionamento e confira o próximo horário.</p>
         </div>
-        <div style={{display:"flex",alignItems:"center",gap:S.sm}}>
-          <div style={{display:"flex",gap:4}}>
-            {filters.map(f=>(
-              <Btn key={f.id} variant={filter===f.id?"primary":"ghost"} size="sm" onClick={()=>setFilter(f.id)}>
-                {f.label} <span style={{color:filter===f.id?"rgba(255,255,255,0.5)":A.textMuted,fontSize:9}}>{f.count}</span>
-              </Btn>
-            ))}
+        <button className="aq-btn aq-primary" type="button" onClick={() => { setImportError(""); setImportStatus(""); setImportOpen(true); }}>
+          <Ico n="plus" size={17}/> Importar CSV colado
+        </button>
+      </header>
+
+        <ShadcnCard size="sm" className="aq-clients-summary-card" role="region" aria-label="Resumo da base de clientes">
+        <dl className="aq-clients-summary">
+          {summary.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
+        </dl>
+      </ShadcnCard>
+
+      <ShadcnCard size="sm" className="aq-clients-list-card" role="region" aria-labelledby="aq-clients-list-title">
+        <ShadcnCardHeader className="aq-clients-list-header">
+          <div className="aq-shadcn-card-heading">
+            <ShadcnCardTitle id="aq-clients-list-title">Base de clientes</ShadcnCardTitle>
+            <ShadcnCardDescription>{filtered.length} de {DB.clientes.length} {DB.clientes.length === 1 ? "cliente" : "clientes"}</ShadcnCardDescription>
           </div>
-          <div style={{flex:1,display:"flex",alignItems:"center",gap:7,background:A.bg2,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"6px 11px"}}>
-            <Ico n="search" size={12} color={A.textMuted}/>
-            <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Buscar cliente…"
-              style={{background:"none",border:"none",outline:"none",color:A.textPri,fontSize:11,flex:1,fontFamily:SHARED.fontAdmin}}/>
+        </ShadcnCardHeader>
+        <ShadcnCardContent className="aq-clients-content">
+          <div className="aq-clients-controls">
+            <label className="aq-clients-search" htmlFor={searchId}>
+              <span>Buscar clientes</span>
+              <span className="aq-clients-search-field">
+                <Ico n="search" size={17}/>
+                <input ref={searchRef} id={searchId} className="aq-input" type="search" value={search}
+                  onChange={event => setSearch(event.target.value)} placeholder="Nome, telefone ou nível" autoComplete="off"/>
+              </span>
+            </label>
+            <div className="aq-clients-filter-label">Filtrar por</div>
+            <div className="aq-clients-filters" role="group" aria-label="Filtrar clientes">
+              {filters.map(item => (
+                <button key={item.id} type="button" className="aq-clients-filter aq-btn" aria-pressed={filter === item.id}
+                  onClick={() => setFilter(item.id)}>
+                  <span>{item.label}</span><span className="aq-clients-count">{item.count}</span>
+                </button>
+              ))}
+            </div>
           </div>
-          <Btn variant="secondary" size="sm" onClick={()=>setImportOpen(true)}><Ico n="plus" size={11} color={A.textSec}/>Importar CSV</Btn>
+
+          {filtered.length > 0 ? <>
+            <div className="aq-clients-table-wrap" role="region" aria-label="Tabela de clientes. Use a rolagem interna para ver todas as colunas." tabIndex={0}>
+              <table className="aq-clients-table">
+                <caption className="aq-clients-sr-only">Clientes filtrados por nome, nível, score, última visita, total gasto e próximo horário</caption>
+                <thead><tr>
+                  <th scope="col">Cliente</th><th scope="col">Nível</th><th scope="col">Score</th>
+                  <th scope="col">Última visita</th><th scope="col">Total</th><th scope="col">Próximo horário</th><th scope="col">Atenção</th>
+                </tr></thead>
+                <tbody>{filtered.map((client, index) => {
+                  const score = Number(client.score) || 0;
+                  const level = client.nivel || "Sem nível";
+                  const next = nextAppointmentLabel(client.proximo);
+                  return <tr key={client.id ?? `${client.nome}-${index}`}>
+                    <td>
+                      <button type="button" className="aq-clients-open" onClick={() => openClient(client)} aria-label={`Abrir ficha e histórico de ${client.nome || "cliente"}`}>
+                        <Avatar nome={client.nome || "Cliente"} size={38} color={BE.prioridade(score).color}/>
+                        <span className="aq-clients-name-group"><strong>{client.nome || "Cliente sem nome"}</strong><span>{Number(client.visitas) || 0} visitas · {Number(client.cancelamentos) || 0} cancelamentos</span></span>
+                      </button>
+                    </td>
+                    <td><span className="aq-clients-level"><Badge color={NIVEL_COLOR[level] ?? A.textSec}>{level}</Badge>{client.fidelidade?.nivel && <span className="aq-clients-loyalty" title="Nível por frequência">{client.fidelidade.nivel}</span>}</span></td>
+                    <td><ScoreDot score={score}/></td>
+                    <td>{Number(client.diasSemVisitar) || 0} dias atrás</td>
+                    <td className="aq-clients-money">{money(client.gasto)}</td>
+                    <td><span className={next === "—" ? "aq-clients-next aq-clients-muted" : "aq-clients-next"}>{next === "—" ? "Sem próximo horário" : next}</span></td>
+                    <td><span className="aq-clients-alerts">{BE.shouldSuggestRecurrence(client) && <Badge color={A.purple} dot>Reativar</Badge>}{BE.shouldActivateSinal(client) && <Badge color={A.red} dot>Sinal</Badge>}{!BE.shouldSuggestRecurrence(client) && !BE.shouldActivateSinal(client) && <span className="aq-clients-muted">—</span>}</span></td>
+                  </tr>;
+                })}</tbody>
+              </table>
+            </div>
+            <ul className="aq-clients-mobile-list" aria-label="Lista de clientes">
+              {filtered.map((client, index) => {
+                const score = Number(client.score) || 0;
+                const next = nextAppointmentLabel(client.proximo);
+                return <li key={client.id ?? `${client.nome}-${index}`}>
+                  <button type="button" className="aq-clients-mobile-row" onClick={() => openClient(client)}
+                    aria-label={`Abrir ficha de ${client.nome || "cliente"}, nível ${client.nivel || "sem nível"}. Próximo horário: ${next === "—" ? "nenhum" : next}`}>
+                    <Avatar nome={client.nome || "Cliente"} size={40} color={BE.prioridade(score).color}/>
+                    <span className="aq-clients-mobile-main">
+                      <strong>{client.nome || "Cliente sem nome"}</strong>
+                      <span className="aq-clients-mobile-meta"><Badge color={NIVEL_COLOR[client.nivel] ?? A.textSec}>{client.nivel || "Sem nível"}</Badge><span>Score <ScoreDot score={score}/></span></span>
+                      <span className="aq-clients-mobile-next"><span>Próximo horário</span><strong>{next === "—" ? "Sem horário marcado" : next}</strong></span>
+                    </span>
+                    <span className="aq-clients-mobile-detail">Abrir ficha</span>
+                  </button>
+                </li>;
+              })}
+            </ul>
+          </> : <div className="aq-clients-empty" role="status">
+            <span className="aq-clients-empty-icon" aria-hidden="true"><Ico n="clients" size={22}/></span>
+            <div><h3>{DB.clientes.length === 0 ? "Sua base começa aqui" : "Nenhum cliente nesta seleção"}</h3><p>{emptyLabel}</p></div>
+            {DB.clientes.length > 0
+              ? <button type="button" className="aq-btn" onClick={resetSearchAndFilter}>Limpar busca e filtros</button>
+              : <button type="button" className="aq-btn aq-primary" onClick={() => { setImportError(""); setImportStatus(""); setImportOpen(true); }}>Colar dados CSV</button>}
+          </div>}
+        </ShadcnCardContent>
+      </ShadcnCard>
+
+      {sel && <AdminDialog title={`Ficha de ${sel.nome || "cliente"}`} variant="aq-clients-dialog" onClose={closeDetails} busy={!!clientAction}>
+        <div className="aq-dialog-body aq-clients-dialog-body">
+          <div className="aq-clients-detail-tabs" role="group" aria-label="Detalhes do cliente">
+            <button type="button" className="aq-btn" aria-pressed={cliTab === "ficha"} data-initial-focus onClick={() => setCliTab("ficha")}>Ficha</button>
+            <button type="button" className="aq-btn" aria-pressed={cliTab === "historico"} onClick={() => setCliTab("historico")}>Histórico ({Array.isArray(sel.historico) ? sel.historico.length : 0})</button>
+          </div>
+          {clientFeedback && <p className={`aq-clients-feedback aq-clients-feedback-${clientFeedback.tone}`} role={clientFeedback.tone === "error" ? "alert" : "status"} aria-live="polite">{clientFeedback.text}</p>}
+          {cliTab === "ficha" ? <div className="aq-clients-detail-content">
+            <section className="aq-clients-profile" aria-labelledby="aq-clients-profile-title">
+              <Avatar nome={sel.nome || "Cliente"} size={48} color={BE.prioridade(Number(sel.score) || 0).color}/>
+              <div><h3 id="aq-clients-profile-title">{sel.nome || "Cliente sem nome"}</h3><p>{clientPhone(sel) || "Telefone não informado"}</p></div>
+              {sel.bloqueado && <Badge color={A.red}>Bloqueado</Badge>}
+            </section>
+            <dl className="aq-clients-detail-stats">
+              <div><dt>Score</dt><dd><ScoreDot score={Number(sel.score) || 0} showLabel/></dd></div>
+              <div><dt>Nível</dt><dd><Badge color={NIVEL_COLOR[sel.nivel] ?? A.textSec}>{sel.nivel || "Sem nível"}</Badge></dd></div>
+              <div><dt>Visitas</dt><dd>{Number(sel.visitas) || 0}</dd></div>
+              <div><dt>Cancelamentos</dt><dd>{Number(sel.cancelamentos) || 0}</dd></div>
+              <div><dt>Gasto total</dt><dd className="aq-clients-money">{money(sel.gasto)}</dd></div>
+              <div><dt>Última visita</dt><dd>{Number(sel.diasSemVisitar) || 0} dias atrás</dd></div>
+              <div className="aq-clients-detail-wide"><dt>Próximo horário</dt><dd>{nextAppointmentLabel(sel.proximo) === "—" ? "Sem horário marcado" : nextAppointmentLabel(sel.proximo)}</dd></div>
+              <div className="aq-clients-detail-wide"><dt>Último lembrete</dt><dd>{sel.ultimoLembrete || "Nunca enviado"}</dd></div>
+              <div className="aq-clients-detail-wide"><dt>Pontos de fidelidade</dt><dd>{Number(sel.pontos) || 0} pontos</dd></div>
+            </dl>
+
+            {BE.shouldSuggestRecurrence(sel) && <section className="aq-clients-action-section" aria-labelledby="aq-clients-recurrence-title">
+              <h3 id="aq-clients-recurrence-title">Sugestão de recorrência</h3>
+              <p>{Number(sel.diasSemVisitar) || 0} dias sem visitar e histórico de frequência. Um lembrete pode ajudar a retomar o contato.</p>
+              <div className="aq-clients-action-buttons">
+                <button className="aq-btn" type="button" disabled={!!clientAction} onClick={() => { toast("Sugestão de recorrência ignorada.", A.textSec, "check"); giveFeedback("info", "Sugestão ignorada para esta visualização."); }}>Ignorar</button>
+                <button className="aq-btn aq-primary" type="button" disabled={!!clientAction} onClick={handleRecurrence}>{clientAction === "recurrence" ? "Enviando…" : "Enviar lembrete"}</button>
+              </div>
+            </section>}
+
+            {BE.shouldActivateSinal(sel) && <section className="aq-clients-action-section" aria-labelledby="aq-clients-signal-title">
+              <h3 id="aq-clients-signal-title">Sinal para reduzir risco</h3>
+              <p>A cobrança precisa estar vinculada a um agendamento com valor definido. Nenhuma cobrança é enviada sem esses dados.</p>
+              <button className="aq-btn aq-danger" type="button" disabled={!!clientAction} onClick={handleSignal}>{clientAction === "signal" ? "Verificando…" : "Verificar solicitação de sinal"}</button>
+            </section>}
+
+            <section className="aq-clients-action-section" aria-label="Ações do cadastro">
+              <div className="aq-clients-points-action"><span>Resgate de pontos</span><button className="aq-btn" type="button" disabled={!ENV.hasBackend || !(Number(sel.pontos) > 0) || !!clientAction} onClick={handleRedeemPoints}>{clientAction === "points" ? "Registrando…" : "Resgatar"}</button></div>
+              <button className="aq-btn" type="button" disabled={!!clientAction} onClick={handleBlock}>{clientAction === "block" ? "Atualizando bloqueio…" : sel.bloqueado ? "Desbloquear cliente" : "Bloquear cliente"}</button>
+              <button className="aq-btn aq-danger" type="button" disabled={!!clientAction} onClick={handleDelete}>{clientAction === "delete" ? "Excluindo…" : "Excluir cliente"}</button>
+            </section>
+          </div> : <section className="aq-clients-history" aria-labelledby="aq-clients-history-title">
+            <header className="aq-clients-history-head"><div><h3 id="aq-clients-history-title">Histórico de visitas</h3><p>{Array.isArray(sel.historico) ? sel.historico.length : 0} registros recentes</p></div>
+              <button className="aq-btn" type="button" disabled={!Array.isArray(sel.historico) || sel.historico.length === 0} onClick={() => {
+                const history = Array.isArray(sel.historico) ? sel.historico : [];
+                exportCSV(`historico_${String(sel.nome || "cliente").toLowerCase().replace(/\s+/g, "_")}.csv`, ["Data", "Serviço", "Valor (R$)"], history.map(item => [item.d, item.s, item.v]));
+                toast(`Histórico de ${sel.nome} exportado.`, A.green, "check");
+              }}>Exportar CSV</button>
+            </header>
+            {Array.isArray(sel.historico) && sel.historico.length > 0
+              ? <ul className="aq-clients-history-list">{sel.historico.map((item, index) => <li key={`${item.d}-${item.s}-${index}`}><span><strong>{item.s || "Visita"}</strong><small>{item.d || "Data não informada"}</small></span><strong className="aq-clients-money">{money(item.v)}</strong></li>)}</ul>
+              : <p className="aq-clients-history-empty">Ainda não há visitas registradas no histórico deste cliente.</p>}
+          </section>}
         </div>
-        <Card pad={false}>
-          <div style={{padding:`${S.sm}px ${S.xl}px`,borderBottom:`1px solid ${A.border}`,display:"flex",gap:12}}>
-            {["Cliente","Nível","Score","Última visita","Total","Próximo",""].map((h,i)=>(
-              <div key={i} style={{color:A.textMuted,fontSize:9.5,fontWeight:600,letterSpacing:"0.06em",textTransform:"uppercase",flex:i===0?2:1,minWidth:0}}>{h}</div>
-            ))}
-          </div>
-          <div style={{overflowY:"auto",maxHeight:400}}>
-            {filtered.map((c,i)=>(
-              <div key={c.id} onClick={()=>setSelected(selected===c.id?null:c.id)}
-                style={{
-                  display:"flex",alignItems:"center",gap:12,padding:"11px 20px",cursor:"pointer",
-                  background:selected===c.id?`${A.blue}08`:i%2===0?"transparent":A.bg1,
-                  borderBottom:`1px solid ${A.border}`,transition:`background ${M.micro}`,
-                }}
-                onMouseEnter={e=>selected!==c.id&&(e.currentTarget.style.background=A.bg3)}
-                onMouseLeave={e=>selected!==c.id&&(e.currentTarget.style.background=i%2===0?"transparent":A.bg1)}
-              >
-                <div style={{flex:2,display:"flex",alignItems:"center",gap:10,minWidth:0}}>
-                  <Avatar nome={c.nome} size={30} color={BE.prioridade(c.score).color}/>
-                  <div style={{minWidth:0}}>
-                    <div style={{color:A.textPri,fontSize:12,fontWeight:600,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{c.nome}</div>
-                    <div style={{color:A.textMuted,fontSize:9}}>{c.visitas} visitas · {c.cancelamentos} cancel.</div>
-                  </div>
-                </div>
-                <div style={{flex:1,display:"flex",gap:4,alignItems:"center",flexWrap:"wrap"}}>
-                  <Badge color={NIVEL_COLOR[c.nivel]??A.textSec}>{c.nivel}</Badge>
-                  {c.fidelidade&&c.fidelidade.nivel&&<span title="Nível por frequência (janela móvel)" style={{fontSize:9,padding:"1px 6px",borderRadius:999,border:`1px solid ${c.fidelidade.cor||A.textSec}`,color:c.fidelidade.cor||A.textSec}}>{c.fidelidade.nivel}</span>}
-                </div>
-                <div style={{flex:1}}><ScoreDot score={c.score}/></div>
-                <div style={{flex:1,color:A.textSec,fontSize:11}}>{c.diasSemVisitar}d atrás</div>
-                <div style={{flex:1,color:A.green,fontSize:11,fontFamily:SHARED.fontMono}}>R$ {c.gasto}</div>
-                <div style={{flex:1,color:c.proximo==="—"?A.textMuted:A.cyan,fontSize:11}}>{c.proximo}</div>
-                <div style={{flex:1,display:"flex",gap:4}}>
-                  {BE.shouldSuggestRecurrence(c)&&<Badge color={A.purple} dot>Reativar</Badge>}
-                  {BE.shouldActivateSinal(c)&&<Badge color={A.red} dot>Sinal</Badge>}
-                </div>
-              </div>
-            ))}
-          </div>
-        </Card>
-      </div>
-      {sel&&(
-        <div style={{width:270,flexShrink:0,display:"flex",flexDirection:"column",gap:S.md,animation:`slideIn ${M.base}`}}>
-          <div style={{display:"flex",gap:4}}>
-            {[["ficha","Ficha"],["historico","Histórico"]].map(([id,lbl])=>(
-              <Btn key={id} variant={cliTab===id?"primary":"ghost"} size="sm" style={{flex:1,justifyContent:"center"}} onClick={()=>setCliTab(id)}>{lbl}</Btn>
-            ))}
-          </div>
-          {cliTab==="ficha"&&(<Card>
-            <div style={{display:"flex",gap:12,marginBottom:S.md}}>
-              <Avatar nome={sel.nome} size={44} color={BE.prioridade(sel.score).color}/>
-              <div>
-                <div style={{color:A.textPri,fontSize:14,fontWeight:700}}>{sel.nome}</div>
-                <Badge color={NIVEL_COLOR[sel.nivel]??A.textSec}>{sel.nivel}</Badge>
-              </div>
-            </div>
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:S.md}}>
-              <Stat label="Score" value={sel.score} color={BE.prioridade(sel.score).color}/>
-              <Stat label="Visitas" value={sel.visitas}/>
-              <Stat label="Gasto total" value={`R$ ${sel.gasto}`} color={A.green}/>
-              <Stat label="Cancelamentos" value={sel.cancelamentos} color={sel.cancelamentos>1?A.red:A.textSec}/>
-            </div>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",background:A.bg3,borderRadius:R.md,padding:"7px 11px",marginBottom:S.md}}>
-              <span style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.06em"}}>Último lembrete</span>
-              <span style={{color:sel.ultimoLembrete==="Nunca enviado"?A.amber:A.textPri,fontSize:10.5,fontWeight:600}}>{sel.ultimoLembrete}</span>
-            </div>
-            {BE.shouldSuggestRecurrence(sel)&&(
-              <div style={{background:`${A.purple}0A`,border:`1px solid ${A.purple}20`,borderRadius:R.md,padding:"8px 10px",marginBottom:S.xs}}>
-                <div style={{color:A.purple,fontSize:10.5,fontWeight:600,marginBottom:3}}>Sugerir recorrência</div>
-                <div style={{color:A.textSec,fontSize:9.5}}>{sel.diasSemVisitar}d sem visitar. Score alto — ideal para reativar.</div>
-                <div style={{marginTop:6,display:"flex",gap:5}}>
-                  <Btn variant="secondary" size="sm" style={{flex:1,justifyContent:"center"}} onClick={()=>toast(`Sugestão de recorrência ignorada para ${sel.nome}`, A.textSec, "check")}>Ignorar</Btn>
-                  <Btn size="sm" style={{flex:1,justifyContent:"center",background:`${A.purple}20`,color:A.purple,borderColor:`${A.purple}30`}} onClick={async ()=>{
-                    const r = await api.enviarLembrete(sel.tel ?? null, sel.id);
-                    toast(r?._demo
-                      ? `Demo: proposta de recorrência simulada para ${sel.nome}`
-                      : `Proposta de recorrência enviada para ${sel.nome} · WhatsApp`, A.purple, "phone");
-                  }}>Enviar</Btn>
-                </div>
-              </div>
-            )}
-            {BE.shouldActivateSinal(sel)&&(
-              <div style={{background:`${A.red}07`,border:`1px solid ${A.red}20`,borderRadius:R.md,padding:"8px 10px"}}>
-                <div style={{color:A.red,fontSize:10.5,fontWeight:600,marginBottom:3}}>Score baixo · Sinal parcial</div>
-                <div style={{color:A.textSec,fontSize:9.5}}>Histórico de risco. Confirmar antecipado?</div>
-                <div style={{marginTop:6,display:"flex",gap:5}}>
-                  <Btn variant="secondary" size="sm" style={{flex:1,justifyContent:"center"}} onClick={()=>toast("Sinal não solicitado", A.textSec, "check")}>Não</Btn>
-                  <Btn variant="danger" size="sm" style={{flex:1,justifyContent:"center"}} onClick={async ()=>{
-                    const valor = Math.round((configStore.get()?.operacao?.sinalPct ?? 30));
-                    const r = await api.enviarSinal(sel.tel ?? null, sel.id, valor);
-                    toast(r?._demo
-                      ? `Demo: cobrança de sinal (${valor}%) simulada para ${sel.nome}`
-                      : `Sinal de ${valor}% solicitado a ${sel.nome} · WhatsApp`, A.red, "phone");
-                  }}>Ativar</Btn>
-                </div>
-              </div>
-            )}
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",background:`${A.cyan}0A`,border:`1px solid ${A.cyan}20`,borderRadius:R.md,padding:"8px 11px",marginTop:S.sm}}>
-              <div>
-                <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.06em"}}>Pontos de fidelidade</div>
-                <div style={{color:A.cyan,fontSize:18,fontWeight:800,fontFamily:SHARED.fontMono}}>{sel.pontos||0} pts</div>
-              </div>
-              <Btn variant="secondary" size="sm" disabled={!ENV.hasBackend||!(sel.pontos>0)} onClick={async ()=>{
-                const v = typeof window!=="undefined" ? window.prompt(`Resgatar quantos pontos de ${sel.nome}? (saldo: ${sel.pontos})`) : null;
-                const pts = parseInt(v,10); if(!pts||pts<=0) return;
-                const r = await api.pontosResgatar(adminKeyStore.get(), sel.id, pts, "Resgate no painel");
-                toast(r&&r.success?`Resgatado · saldo ${r.saldo} pts`:(r&&r.error)||"Não foi possível resgatar", r&&r.success?A.green:A.amber, r&&r.success?"check":"warning");
-              }}>Resgatar</Btn>
-            </div>
-            <Btn variant={sel.bloqueado?"secondary":"danger"} size="sm" style={{width:"100%",justifyContent:"center",marginTop:S.sm}} onClick={async ()=>{
-              if(!ENV.hasBackend){ toast("Bloqueio disponível só com o backend conectado", A.amber, "warning"); return; }
-              const acao = sel.bloqueado ? "desbloquear" : "bloquear";
-              if(typeof window!=="undefined" && !window.confirm(`Deseja ${acao} ${sel.nome}? Cliente bloqueado não consegue agendar pelo site.`)) return;
-              const key = adminKeyStore.get() || (typeof window!=="undefined" ? window.prompt("Chave de admin (ADMIN_KEY do GAS):") : "");
-              if(!key) return;
-              try{
-                const r = await api.clienteBloquear(key, sel.tel, !sel.bloqueado);
-                toast(r&&r.success?(r.bloqueado?`${sel.nome} bloqueado`:`${sel.nome} desbloqueado`):(r&&r.error)||"GAS recusou a chave admin", r&&r.success?A.green:A.amber, r&&r.success?"check":"warning");
-              }catch(e){ toast("Falha de rede ao atualizar bloqueio", A.red, "warning"); }
-            }}>{sel.bloqueado?"Desbloquear cliente":"Bloquear cliente"}</Btn>
-            <Btn variant="danger" size="sm" style={{width:"100%",justifyContent:"center",marginTop:S.sm}} onClick={async ()=>{
-              if(!ENV.hasBackend){ toast("Exclusão disponível só com o backend conectado", A.amber, "warning"); return; }
-              if(typeof window!=="undefined" && !window.confirm(`EXCLUIR ${sel.nome} do cadastro?\n\nIsso remove a ficha do cliente (nome, contato, pontos). O histórico de agendamentos e o financeiro são mantidos.\n\nEssa ação não pode ser desfeita.`)) return;
-              const key = adminKeyStore.get() || (typeof window!=="undefined" ? window.prompt("Chave de admin (ADMIN_KEY do GAS):") : "");
-              if(!key) return;
-              try{
-                const r = await api.clienteExcluir(key, sel.tel);
-                if(r&&r.success){
-                  toast(`${sel.nome} excluído do cadastro`, A.green, "check");
-                  setSelected(null);
-                  // recarrega o dashboard p/ a lista refletir a exclusão
-                  api.dashboard(key).then(d=>{ if(d&&d.success&&d.autenticado) liveDataStore.set(adaptDashboard(d)); }).catch(()=>{});
-                } else toast((r&&r.error)||"Não foi possível excluir", A.amber, "warning");
-              }catch(e){ toast("Falha de rede ao excluir", A.red, "warning"); }
-            }}>Excluir cliente</Btn>
-          </Card>)}
-          {cliTab==="historico"&&(<Card>
-            <SectionHead title="Histórico" sub={`${sel.historico.length} últimas visitas`}
-              action={<Btn variant="secondary" size="sm" onClick={()=>{
-                exportCSV(`historico_${sel.nome.toLowerCase().replace(/\s+/g,"_")}.csv`,["Data","Serviço","Valor (R$)"],sel.historico.map(h=>[h.d,h.s,h.v]));
-                toast(`Histórico de ${sel.nome} exportado`, A.green, "check");
-              }}>CSV</Btn>}/>
-            {sel.historico.map((h,i)=>(
-              <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"7px 0",borderBottom:i<sel.historico.length-1?`1px solid ${A.border}`:"none"}}>
-                <div>
-                  <div style={{color:A.textPri,fontSize:11,fontWeight:600}}>{h.s}</div>
-                  <div style={{color:A.textMuted,fontSize:9}}>{h.d}</div>
-                </div>
-                <span style={{color:A.green,fontSize:11,fontFamily:SHARED.fontMono}}>R$ {h.v}</span>
-              </div>
-            ))}
-          </Card>)}
-        </div>
-      )}
-      {importOpen && (
-        <div onClick={()=>!importEnviando && setImportOpen(false)} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000,padding:S.lg}}>
-          <div onClick={e=>e.stopPropagation()} style={{width:"100%",maxWidth:520,maxHeight:"90vh",overflowY:"auto"}}>
-            <Card>
-              <SectionHead title="Importar clientes (CSV)" sub="Uma linha por cliente · colunas: nome, telefone, nascimento, email"/>
-              <div style={{color:A.textMuted,fontSize:10,marginBottom:8,lineHeight:1.5}}>
-                Cole abaixo (do Excel / Google Sheets / contatos). Separador vírgula, ponto-e-vírgula ou TAB.
-                Cabeçalho é opcional · nascimento em DD/MM/AAAA · não conta como visita e não dispara mensagens.
-              </div>
-              <textarea value={importText} onChange={e=>setImportText(e.target.value)} rows={8} placeholder={"João Silva,31988887777,15/03/1990,joao@email.com\nMaria Souza;31977776666;;maria@email.com"}
-                style={{width:"100%",resize:"vertical",padding:"10px 12px",fontSize:12,lineHeight:1.5,borderRadius:R.md,border:`1px solid ${A.border}`,background:A.bg1,color:A.textPri,fontFamily:SHARED.fontMono,outline:"none",boxSizing:"border-box"}}/>
-              <div style={{color:A.textSec,fontSize:10,marginTop:6}}>{parseCSV(importText).length} cliente(s) detectado(s) na prévia.</div>
-              <div style={{marginTop:S.md,display:"flex",justifyContent:"flex-end",gap:S.sm}}>
-                <Btn variant="ghost" size="sm" onClick={()=>setImportOpen(false)} disabled={importEnviando}>Cancelar</Btn>
-                <Btn size="sm" onClick={handleImportar} disabled={importEnviando}>{importEnviando?"Importando…":"Importar"}</Btn>
-              </div>
-            </Card>
-          </div>
-        </div>
-      )}
+      </AdminDialog>}
+
+      {importOpen && <AdminDialog title="Importar clientes (CSV)" variant="aq-clients-import-dialog" onClose={() => setImportOpen(false)} busy={importEnviando}>
+        <form className="aq-dialog-body aq-clients-import-body" onSubmit={event => { event.preventDefault(); void handleImportar(); }}>
+          <p>Cole aqui um CSV ou linhas copiadas de uma planilha. Use as colunas nesta ordem: nome, telefone, nascimento e email, separadas por vírgula, ponto e vírgula ou TAB. O cabeçalho é opcional. A importação não conta visitas nem envia mensagens.</p>
+          <label htmlFor={`${searchId}-csv`}>Dados CSV</label>
+          <textarea id={`${searchId}-csv`} className="aq-input aq-clients-textarea" data-initial-focus value={importText} onChange={event => { setImportText(event.target.value); setImportError(""); setImportStatus(""); }} rows={8} placeholder={"João Silva,31988887777,15/03/1990,joao@email.com\nMaria Souza;31977776666;;maria@email.com"} disabled={importEnviando}/>
+          <p className="aq-clients-import-preview">{parseCSV(importText).length} {parseCSV(importText).length === 1 ? "cliente detectado" : "clientes detectados"} na prévia.</p>
+          {importStatus && <p className="aq-clients-feedback aq-clients-feedback-pending" role="status" aria-live="polite">{importStatus}</p>}
+          {importError && <p className="aq-clients-feedback aq-clients-feedback-error" role="alert">{importError}</p>}
+          <div className="aq-dialog-footer aq-clients-import-footer"><div>
+            <button className="aq-btn" type="button" onClick={() => setImportOpen(false)} disabled={importEnviando}>Cancelar</button>
+            <button className="aq-btn aq-primary" type="submit" disabled={importEnviando}>{importEnviando ? "Importando…" : "Importar clientes"}</button>
+          </div></div>
+        </form>
+      </AdminDialog>}
     </div>
   );
 };
@@ -3224,122 +3407,210 @@ const LoyaltyPage = () => {
 // ─── WAITLIST PAGE ────────────────────────────────────────────────────────
 const WaitlistPage = () => {
   const toast = useToast();
-  const [fila, setFila] = useState(DB.waitlist);
   const adminKey = useStore(adminKeyStore);
-  useEffect(() => {                                  // F.2: lê a fila real do backend
-    if (!ENV.hasBackend || !adminKey) return;
+  const [fila, setFila] = useState(() => {
+    if (ENV.hasBackend) return [];
+    const agora = Date.now();
+    return DB.waitlist.map(f => ({
+      id: f.id, clienteId: f.clienteId, nome: f.nome || "Cliente sem nome", servico: f.servico,
+      data: "", horario: f.horario || "qualquer", status: f.ttl != null ? "notificado" : "aguardando",
+      expiraEm: f.ttl != null ? new Date(agora + f.ttl * 60000).toISOString() : "",
+      flexibilidade: "", demonstracao: true,
+    }));
+  });
+  const [loading, setLoading] = useState(ENV.hasBackend);
+  const [hasLoaded, setHasLoaded] = useState(!ENV.hasBackend);
+  const [loadError, setLoadError] = useState(null);
+  const [requestId, setRequestId] = useState(0);
+  const [agora, setAgora] = useState(Date.now());
+
+  useEffect(() => {
+    if (!ENV.hasBackend) return;
     let vivo = true;
+    if (!adminKey) {
+      setLoading(false);
+      setLoadError({ kind: "session" });
+      return () => { vivo = false; };
+    }
+    setLoading(true);
+    setLoadError(null);
     api.listarFila(adminKey).then(r => {
-      if (vivo && r && r.success && Array.isArray(r.fila)) {
-        setFila(r.fila.map((f, i) => ({
-          id: f.id, clienteId: f.clienteID, nome: f.nome || "—", servico: f.servico,
-          horario: (f.horario && f.horario !== "qualquer") ? f.horario : "qualquer horário",
-          posicao: i + 1, status: f.status,
-          ttl: (f.status === "notificado" && f.expiraEm) ? Math.max(0, Math.round((new Date(f.expiraEm) - Date.now())/60000)) : null,
-        })));
+      if (!vivo) return;
+      if (!r || r.success !== true || !Array.isArray(r.fila)) {
+        setLoadError({ kind: "request" });
+        return;
       }
-    }).catch(()=>{});
+      setFila(r.fila.map(f => ({
+        id: f.id, clienteId: f.clienteID, nome: f.nome || "Cliente sem nome", servico: f.servico || "Serviço não informado",
+        data: f.data || "", horario: f.horario || "qualquer", flexibilidade: f.flexibilidade || "",
+        status: String(f.status || "aguardando").toLowerCase(), expiraEm: f.expiraEm || "",
+        criadoEm: f.criadoEm || "", demonstracao: false,
+      })));
+      setHasLoaded(true);
+    }).catch(() => {
+      if (vivo) setLoadError({ kind: "request" });
+    }).finally(() => {
+      if (vivo) setLoading(false);
+    });
     return () => { vivo = false; };
-  }, [adminKey]);
-  const [promovido, setPromovido] = useState(null);
-  const promover=(id)=>{
-    const item = fila.find(f=>f.id===id);
-    setPromovido(id);
-    setTimeout(()=>{ setFila(f=>f.filter(item=>item.id!==id)); setPromovido(null); },400);
-    if(item) toast(`${item.nome} confirmado · Horário garantido`, A.green, "check");
+  }, [adminKey, requestId]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setAgora(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const isDemo = !ENV.hasBackend;
+  const atualiza = () => setRequestId(id => id + 1);
+  const formatDate = value => {
+    if (!value) return "";
+    const raw = String(value).trim();
+    const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+    const date = new Date(raw);
+    return Number.isNaN(date.getTime()) ? raw : new Intl.DateTimeFormat("pt-BR", { day:"2-digit", month:"2-digit", year:"numeric" }).format(date);
   };
+  const formatPreference = item => {
+    const data = formatDate(item.data);
+    const horario = String(item.horario || "").trim();
+    const hora = !horario || horario.toLowerCase() === "qualquer" ? "Qualquer horário" : horario;
+    return data ? `${data} · ${hora}` : hora;
+  };
+  const expiresAt = item => {
+    if (!item.expiraEm) return null;
+    const time = new Date(item.expiraEm).getTime();
+    return Number.isNaN(time) ? null : time;
+  };
+  const minutesLeft = item => {
+    const deadline = expiresAt(item);
+    return deadline == null ? null : Math.max(0, Math.ceil((deadline - agora) / 60000));
+  };
+  const timeLabel = item => {
+    const deadline = expiresAt(item);
+    if (deadline == null) return "";
+    const clock = new Intl.DateTimeFormat("pt-BR", { hour:"2-digit", minute:"2-digit" }).format(new Date(deadline));
+    const left = minutesLeft(item);
+    return left > 0 ? `Responder até ${clock} · ${left} min restantes` : "Prazo encerrado · atualize para consultar o estado";
+  };
+  const simularAviso = id => {
+    const deadline = new Date(Date.now() + 30 * 60000).toISOString();
+    setFila(items => items.map(item => item.id === id ? { ...item, status:"notificado", expiraEm:deadline } : item));
+    toast("Simulação local: nenhum aviso foi enviado.", A.amber, "spark");
+  };
+  const simularConfirmacao = item => {
+    setFila(items => items.filter(row => row.id !== item.id));
+    toast("Simulação local: nenhuma confirmação ou reserva foi criada.", A.amber, "check");
+  };
+
+  const avisados = fila.filter(item => item.status === "notificado");
+  const aguardando = fila.filter(item => item.status !== "notificado");
+  const renderEntrada = item => {
+    const aguardandoResposta = item.status === "notificado";
+    const prazo = aguardandoResposta ? timeLabel(item) : "";
+    return (
+      <article className="aq-waitlist-entry" key={item.id} data-state={aguardandoResposta ? "notificado" : "aguardando"}>
+        <div className="aq-waitlist-entry-main">
+          <div className="aq-waitlist-entry-heading">
+            <h3>{item.nome}</h3>
+            <span className="aq-waitlist-state" data-state={aguardandoResposta ? "notificado" : "aguardando"}>
+              <span aria-hidden="true" className="aq-waitlist-state-dot"/>
+              {aguardandoResposta ? "Aguardando resposta" : "Aguardando vaga"}
+            </span>
+          </div>
+          <p className="aq-waitlist-service">{item.servico || "Serviço não informado"}</p>
+          <dl className="aq-waitlist-facts">
+            <div><dt>Preferência</dt><dd>{formatPreference(item)}</dd></div>
+            {prazo && <div className="aq-waitlist-deadline"><dt>Tempo para responder</dt><dd>{prazo}</dd></div>}
+          </dl>
+        </div>
+        {isDemo && (
+          <div className="aq-waitlist-entry-actions" aria-label={`Ações demonstrativas para ${item.nome}`}>
+            {!aguardandoResposta && <button className="aq-btn" type="button" onClick={() => simularAviso(item.id)}>Simular aviso</button>}
+            {aguardandoResposta && <button className="aq-btn" type="button" onClick={() => simularConfirmacao(item)}>Simular confirmação</button>}
+          </div>
+        )}
+      </article>
+    );
+  };
+
   return (
-    <div style={{display:"flex",flexDirection:"column",gap:S.lg}}>
-      <div style={{display:"flex",gap:S.md}}>
-        {[{l:"Na fila agora",v:fila.length,c:A.purple},{l:"TTL ativo",v:"—",c:A.amber},
-          {l:"Convertidos hoje",v:"—",c:A.green},{l:"Taxa conversão",v:"—",c:A.cyan}].map((st,i)=>(
-          <Card key={i} style={{flex:1}}>
-            <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:4}}>{st.l}</div>
-            <div style={{color:st.c,fontSize:22,fontWeight:800,fontFamily:SHARED.fontMono}}>{st.v}</div>
-            {st.sub&&<div style={{color:A.amber,fontSize:9,marginTop:2}}>{st.sub}</div>}
-          </Card>
-        ))}
+    <div className="aq-page aq-waitlist">
+      <header className="aq-page-head aq-waitlist-header">
+        <div><h1>Fila de espera</h1><p>Acompanhe avisos de vaga e preferências de horário.</p></div>
+        {ENV.hasBackend && adminKey && <button className="aq-btn" type="button" onClick={atualiza} disabled={loading}>
+          <Ico n="database" size={16}/>{loading ? "Atualizando…" : "Atualizar lista"}
+        </button>}
+      </header>
+
+      <div className={`aq-waitlist-notice${isDemo ? " aq-waitlist-notice-demo" : ""}`} role="note">
+        <Ico n={isDemo ? "activity" : "phone"} size={18}/>
+        <p>{isDemo
+          ? "Modo demonstração: os dados são de exemplo e as ações simulam efeitos apenas nesta tela. Nenhuma mensagem será enviada e nenhuma reserva será criada."
+          : "Avisos e confirmações são conduzidos pelo WhatsApp. Esta tela consulta a fila e não envia mensagens nem confirma reservas manualmente."}</p>
       </div>
-      <div style={{display:"flex",gap:S.md}}>
-        <div style={{flex:1}}>
-          <Card>
-            <SectionHead title="Fila de Espera"
-              sub={`${fila.length} aguardando · Ordenado por nível + prioridade IPE`}
-              action={<Btn variant="secondary" size="sm" style={{color:A.purple,background:`${A.purple}18`,borderColor:`${A.purple}30`}}>
-                <Ico n="spark" size={11} color={A.purple}/>Disparar todos
-              </Btn>}
-            />
-            <div style={{background:`${A.purple}0A`,border:`1px solid ${A.purple}20`,borderRadius:R.md,padding:"10px 13px",marginBottom:S.md,
-              display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-              <div style={{display:"flex",alignItems:"center",gap:8}}>
-                <Ico n="spark" size={13} color={A.purple}/>
-                <div>
-                  <div style={{color:A.purple,fontSize:11,fontWeight:600}}>Cancelamento detectado — 15:30</div>
-                  <div style={{color:A.textSec,fontSize:10}}>Waitlist ativada. Felipe Gomes notificado automaticamente.</div>
-                </div>
-              </div>
-              <Badge color={A.purple} dot>Automático</Badge>
+
+      <div className="aq-waitlist-summary" aria-label="Resumo da fila">
+        <div><span>Entradas ativas</span><strong>{fila.length}</strong></div>
+        <div><span>Aguardando resposta</span><strong>{avisados.length}</strong></div>
+        <div><span>Aguardando vaga</span><strong>{aguardando.length}</strong></div>
+      </div>
+
+      <div className="aq-waitlist-layout">
+        <section className="aq-waitlist-panel" aria-labelledby="aq-waitlist-list-title">
+          <header className="aq-waitlist-panel-head">
+            <div><h2 id="aq-waitlist-list-title">Entradas ativas</h2><p>Quem recebeu um aviso fica no início, com o prazo para responder.</p></div>
+          </header>
+          {loadError && hasLoaded && <div className="aq-waitlist-stale-error" role="alert">
+            <Ico n="warning" size={16}/><span>Não foi possível atualizar a lista. Os dados exibidos podem estar desatualizados.</span>
+            <button type="button" className="aq-btn" onClick={atualiza} disabled={loading}>Tentar novamente</button>
+          </div>}
+          {loading && !hasLoaded ? (
+            <div className="aq-waitlist-skeleton" role="status" aria-label="Carregando fila de espera">
+              {[0,1,2].map(i => <div className="aq-waitlist-skeleton-row" key={i}><span/><div><i/><i/></div><b/></div>)}
             </div>
-            <div style={{display:"flex",flexDirection:"column",gap:S.sm}}>
-              {fila.map((f)=>{
-                const nc=DB.clientes.find(c=>c.id===f.clienteId);
-                return (
-                  <div key={f.id} style={{
-                    display:"flex",alignItems:"center",gap:12,padding:"13px 14px",
-                    background:A.bg3,border:`1px solid ${A.border}`,borderRadius:R.lg,
-                    opacity:promovido===f.id?0:1,
-                    transform:promovido===f.id?"translateX(-14px)":"translateX(0)",
-                    transition:`all 360ms ${M.curve}`,
-                  }}>
-                    <div style={{color:A.textMuted,fontSize:12,fontWeight:800,width:20,textAlign:"center",fontFamily:SHARED.fontMono}}>#{f.posicao}</div>
-                    <Avatar nome={f.nome} size={36} color={NIVEL_COLOR[nc?.nivel]??A.textSec}/>
-                    <div style={{flex:1}}>
-                      <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:3}}>
-                        <span style={{color:A.textPri,fontSize:13,fontWeight:600}}>{f.nome}</span>
-                        <Badge color={NIVEL_COLOR[nc?.nivel]??A.textSec}>{nc?.nivel}</Badge>
-                        {f.ttl&&<Badge color={A.amber} dot>{f.ttl}min TTL</Badge>}
-                      </div>
-                      <div style={{color:A.textSec,fontSize:10}}>{f.horario} · {f.servico}</div>
-                    </div>
-                    <div style={{display:"flex",gap:6}}>
-                      <Btn variant="secondary" size="sm" onClick={()=>toast(`${f.nome} notificado via WhatsApp`, A.purple, "phone")}>Notificar</Btn>
-                      <Btn size="sm" onClick={()=>promover(f.id)} style={{background:`${A.green}15`,color:A.green,borderColor:`${A.green}28`}}>
-                        <Ico n="check" size={10} color={A.green}/>Confirmar
-                      </Btn>
-                    </div>
-                  </div>
-                );
-              })}
-              {fila.length===0&&(
-                <div style={{padding:24,textAlign:"center",animation:`scaleIn ${M.spring}`}}>
-                  <div style={{color:A.green,fontSize:22,marginBottom:8}}>✓</div>
-                  <div style={{color:A.textSec,fontSize:12}}>Fila vazia. Todos os horários preenchidos.</div>
-                </div>
-              )}
+          ) : loadError && !hasLoaded ? (
+            <div className="aq-waitlist-feedback" role="alert">
+              <Ico n="warning" size={22}/>
+              <h3>{loadError.kind === "session" ? "Sessão administrativa indisponível" : "Não foi possível carregar a fila"}</h3>
+              <p>{loadError.kind === "session"
+                ? "A chave administrativa não está disponível. Reabra o painel após autenticar para consultar as entradas."
+                : "Verifique a conexão e tente carregar a fila novamente."}</p>
+              {loadError.kind !== "session" && <button className="aq-btn aq-primary" type="button" onClick={atualiza} disabled={loading}>Tentar novamente</button>}
             </div>
-          </Card>
-        </div>
-        <div style={{width:250,flexShrink:0,display:"flex",flexDirection:"column",gap:S.md}}>
-          <Card>
-            <SectionHead title="TTL por Nível" sub="Time-to-live configurado"/>
-            {[{n:"VIP",t:"60min",c:A.cyan},{n:"Ouro",t:"30min",c:A.amber},{n:"Prata",t:"20min",c:"#B8C4D0"},{n:"Bronze",t:"15min",c:"#B0814F"}].map((c,i)=>(
-              <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"7px 0",borderBottom:i<3?`1px solid ${A.border}`:"none"}}>
-                <Badge color={NIVEL_COLOR[c.n]??A.textSec}>{c.n}</Badge>
-                <span style={{color:A.textSec,fontSize:11,fontFamily:SHARED.fontMono}}>{c.t}</span>
-              </div>
-            ))}
-          </Card>
-          <Card>
-            <SectionHead title="Governança" sub="Limites do motor"/>
-            {[["Sugestões ativas","máx. 3"],["Cooldown","4h"],["Auto-silenciar após","2 ignores"],
-              ["TTL VIP","60 min"],["Conflito de agenda","bloqueado"]].map((g,i)=>(
-              <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"6px 0",borderBottom:i<4?`1px solid ${A.border}`:"none"}}>
-                <span style={{color:A.textSec,fontSize:10}}>{g[0]}</span>
-                <span style={{color:A.cyan,fontSize:10,fontWeight:600,fontFamily:SHARED.fontMono}}>{g[1]}</span>
-              </div>
-            ))}
-          </Card>
-        </div>
+          ) : fila.length === 0 ? (
+            <div className="aq-waitlist-feedback aq-waitlist-empty" role="status">
+              <Ico n="waitlist" size={24}/>
+              <h3>Nenhuma entrada ativa</h3>
+              <p>Novas preferências aparecem aqui quando alguém entra na fila. Um aviso é enviado automaticamente quando o backend identifica uma vaga compatível.</p>
+            </div>
+          ) : (
+            <div className="aq-waitlist-groups">
+              {avisados.length > 0 && <section className="aq-waitlist-group" aria-labelledby="aq-waitlist-pending-title">
+                <h3 id="aq-waitlist-pending-title">Aguardando resposta <span>{avisados.length}</span></h3>
+                {avisados.map(renderEntrada)}
+              </section>}
+              {aguardando.length > 0 && <section className="aq-waitlist-group" aria-labelledby="aq-waitlist-open-title">
+                <h3 id="aq-waitlist-open-title">Aguardando vaga <span>{aguardando.length}</span></h3>
+                {aguardando.map(renderEntrada)}
+              </section>}
+            </div>
+          )}
+        </section>
+
+        <aside className="aq-waitlist-aside">
+          <details className="aq-waitlist-rules">
+            <summary>Regras e limites</summary>
+            <ul>
+              <li>Até 3 entradas ativas por telefone.</li>
+              <li>Não é possível repetir a mesma data e horário enquanto a entrada estiver ativa.</li>
+              <li>Após o aviso real, o prazo para responder é de 30 minutos.</li>
+              <li>Se a pessoa recusar ou o prazo expirar, o backend procura o próximo candidato automaticamente.</li>
+            </ul>
+            <p>A seleção é feita pelo backend ao abrir uma vaga. A lista não recebe a posição de prioridade calculada.</p>
+            {ENV.hasBackend && <p>A API informa a preferência cadastrada; se houver flexibilidade, o horário exato oferecido pode não aparecer nesta consulta.</p>}
+          </details>
+          {loading && hasLoaded && <p className="aq-waitlist-refreshing" role="status">Atualizando a consulta…</p>}
+        </aside>
       </div>
     </div>
   );
