@@ -3,6 +3,7 @@ import "./admin.css";
 import "./clientes-page.css";
 import "./loyalty-page.css";
 import "./crm-page.css";
+import "./system-page.css";
 import {
   Card as ShadcnCard,
   CardAction as ShadcnCardAction,
@@ -4227,56 +4228,210 @@ const RelatoriosPage = () => {
 };
 
 // ─── SAÚDE REAL (v11): só sinais verdadeiros — nada simulado ───────────────
-const SaudeReal = () => {
-  const [ping, setPing] = useState(undefined);   // undefined=testando · {ok,ms}
-  const [agenda, setAgenda] = useState(null);    // {status,nome} | null
-  const [online, setOnline] = useState(typeof navigator!=="undefined" ? navigator.onLine : true);
-  const [sw, setSw] = useState(false);
-  const testar = () => {
-    setPing(undefined);
-    api.ping().then(r=>setPing(r||{ok:false})).catch(()=>setPing({ok:false}));
-    const k = adminKeyStore.get();
-    if (ENV.hasBackend && k) api.calendarioGet(k).then(r=>{ if(r&&r.success) setAgenda(r); }).catch(()=>{});
+const SaudeReal = ({ backendCheck, onRetryBackend }) => {
+  const adminKey = useStore(adminKeyStore);
+  const initialCalendarState = !ENV.hasBackend ? "unconfigured" : adminKey ? "idle" : "authRequired";
+  const [calendar, setCalendar] = useState({ status: initialCalendarState });
+  const [online, setOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : null);
+  const [serviceWorker, setServiceWorker] = useState({ status: "checking" });
+  const calendarRequest = useRef(0);
+
+  const verifyCalendar = useCallback(async () => {
+    const requestId = ++calendarRequest.current;
+    if (!ENV.hasBackend) {
+      setCalendar({ status: "unconfigured" });
+      return;
+    }
+    if (!adminKey) {
+      setCalendar({ status: "authRequired" });
+      return;
+    }
+
+    setCalendar({ status: "checking" });
+    try {
+      const result = await api.calendarioGet(adminKey);
+      if (requestId !== calendarRequest.current) return;
+      if (result?._demo) {
+        setCalendar({ status: "unavailable" });
+      } else if (result?.success === true && result.status === "ok") {
+        setCalendar({ status: "verified", name: typeof result.nome === "string" ? result.nome : "" });
+      } else if (result?.success === true && result.status === "desligado") {
+        setCalendar({ status: "disabled" });
+      } else if (result?.success === true && result.status === "invalido") {
+        setCalendar({ status: "invalid" });
+      } else {
+        setCalendar({ status: "unavailable" });
+      }
+    } catch (error) {
+      if (requestId === calendarRequest.current) setCalendar({ status: "unavailable" });
+    }
+  }, [adminKey]);
+
+  const clearCalendarResult = () => {
+    calendarRequest.current += 1;
+    setCalendar({ status: !ENV.hasBackend ? "unconfigured" : adminKey ? "idle" : "authRequired" });
   };
-  useEffect(()=>{
-    testar();
-    const on=()=>setOnline(true), off=()=>setOnline(false);
-    window.addEventListener("online",on); window.addEventListener("offline",off);
-    if (typeof navigator!=="undefined" && navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r=>setSw(!!r)).catch(()=>{});
-    return ()=>{ window.removeEventListener("online",on); window.removeEventListener("offline",off); };
-  },[]);
-  const back = !ENV.hasBackend ? {c:A.textMuted, txt:"Não configurado"}
-    : ping===undefined ? {c:A.amber, txt:"Testando…"}
-    : ping.ok ? {c:A.green, txt:`Conectado · ${ping.ms}ms`} : {c:A.red, txt:"Sem resposta"};
-  const itens = [
-    {nome:"Backend (Google Apps Script)", desc: ENV.hasBackend?"Agendamentos, clientes, caixa":"Defina VITE_GAS_URL na Vercel", c:back.c, txt:back.txt, icon:"cpu"},
-    {nome:"Planilha (banco de dados)", desc:"Acessada através do backend", c:back.c, txt: ENV.hasBackend ? (ping&&ping.ok?"Operacional":"Depende do backend") : "—", icon:"database"},
-    {nome:"Google Agenda", desc:"Recebe os novos agendamentos", c: agenda ? (agenda.status==="ok"?A.green:agenda.status==="invalido"?A.red:A.textMuted) : A.textMuted, txt: agenda ? (agenda.status==="ok"?`Vinculada${agenda.nome?" · "+agenda.nome:""}`:agenda.status==="invalido"?"ID inválido":"Desligada (só planilha)") : "Não verificada", icon:"calendar"},
-    {nome:"WhatsApp (Meta)", desc:"Confirmações e lembretes automáticos", c:A.textMuted, txt:"Configuração no Apps Script", icon:"phone"},
-    {nome:"Internet deste aparelho", desc:"Conexão do navegador", c: online?A.green:A.red, txt: online?"Online":"Offline", icon:"wifi"},
-    {nome:"Aplicativo instalável (PWA)", desc:"Site instalável que abre offline", c: sw?A.green:A.textMuted, txt: sw?"Ativo":"Não registrado", icon:"activity"},
+
+  useEffect(() => {
+    calendarRequest.current += 1;
+    setCalendar({ status: !ENV.hasBackend ? "unconfigured" : adminKey ? "idle" : "authRequired" });
+  }, [adminKey]);
+
+  useEffect(() => () => { calendarRequest.current += 1; }, []);
+
+  useEffect(() => {
+    const updateOnline = () => setOnline(typeof navigator !== "undefined" ? navigator.onLine : null);
+    window.addEventListener("online", updateOnline);
+    window.addEventListener("offline", updateOnline);
+
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+      setServiceWorker({ status: "unsupported" });
+    } else {
+      let current = true;
+      navigator.serviceWorker.getRegistration()
+        .then(registration => { if (current) setServiceWorker({ status: registration ? "registered" : "unregistered" }); })
+        .catch(() => { if (current) setServiceWorker({ status: "unavailable" }); });
+      return () => {
+        current = false;
+        window.removeEventListener("online", updateOnline);
+        window.removeEventListener("offline", updateOnline);
+      };
+    }
+
+    return () => {
+      window.removeEventListener("online", updateOnline);
+      window.removeEventListener("offline", updateOnline);
+    };
+  }, []);
+
+  const backendStatus = backendCheck.status === "unconfigured"
+    ? { label: "Não configurado", tone: "neutral", detail: "Defina VITE_GAS_URL na configuração pública do site." }
+    : backendCheck.status === "checking"
+      ? { label: "Verificando", tone: "pending", detail: "Teste manual do endpoint ping do Google Apps Script." }
+      : backendCheck.status === "verified"
+        ? { label: "Respondendo" + (Number.isFinite(backendCheck.ms) ? " · " + backendCheck.ms + " ms" : ""), tone: "success", detail: "A resposta do endpoint confirmou ok:true." }
+        : backendCheck.status === "unconfirmed"
+          ? { label: "Resposta sem confirmação", tone: "warning", detail: "O endpoint respondeu, mas não confirmou ok:true." }
+          : backendCheck.status === "error"
+            ? { label: "Sem resposta", tone: "danger", detail: "Não foi possível consultar o endpoint. Tente novamente." }
+            : { label: "Configurado · não testado", tone: "neutral", detail: "A URL está definida. Use o teste manual para confirmar a resposta do endpoint." };
+
+  const calendarStatus = calendar.status === "checking"
+    ? { label: "Verificando", tone: "pending", detail: "Consulta independente ao Google Agenda usando a chave administrativa." }
+    : calendar.status === "verified"
+      ? { label: "Vinculada" + (calendar.name ? " · " + calendar.name : ""), tone: "success", detail: "O Apps Script confirmou acesso à agenda vinculada." }
+      : calendar.status === "disabled"
+        ? { label: "Desativada", tone: "neutral", detail: "O backend não tem uma agenda vinculada; os agendamentos continuam apenas na planilha." }
+        : calendar.status === "invalid"
+          ? { label: "Sem acesso", tone: "danger", detail: "A agenda não foi encontrada ou o Apps Script não tem acesso." }
+          : calendar.status === "authRequired"
+            ? { label: "Acesso admin necessário", tone: "warning", detail: "Entre no painel com a chave administrativa para consultar a agenda." }
+            : calendar.status === "unconfigured"
+              ? { label: "Backend não configurado", tone: "neutral", detail: "Defina VITE_GAS_URL antes de consultar a agenda." }
+              : calendar.status === "idle"
+                ? { label: "Não verificada", tone: "neutral", detail: "A configuração da agenda ainda não foi consultada neste aparelho." }
+                : { label: "Falha na consulta", tone: "danger", detail: "A consulta falhou. Tente novamente." };
+
+  const serviceWorkerStatus = serviceWorker.status === "checking"
+    ? { label: "Consultando", tone: "pending" }
+    : serviceWorker.status === "registered"
+      ? { label: "Registrado", tone: "success" }
+      : serviceWorker.status === "unregistered"
+        ? { label: "Sem registro", tone: "neutral" }
+        : serviceWorker.status === "unsupported"
+          ? { label: "Não suportado", tone: "neutral" }
+          : { label: "Falha na consulta", tone: "warning" };
+
+  const items = [
+    {
+      key: "backend", icon: "cpu", name: "Backend · Google Apps Script",
+      description: "Servidor usado pelo painel e pelo portal.",
+      detail: backendStatus.detail, status: backendStatus,
+      action: (
+        <button className="aq-btn aq-system-button" type="button" onClick={onRetryBackend}
+          disabled={!ENV.hasBackend || backendCheck.status === "checking"}>
+          <Ico n="wifi" size={16}/>{backendCheck.status === "checking" ? "Verificando…" : "Testar conexão"}
+        </button>
+      ),
+    },
+    {
+      key: "sheet", icon: "database", name: "Planilha · persistência do backend",
+      description: "O armazenamento é acessado pelo Apps Script.",
+      detail: "O ping confirma apenas a resposta do servidor; não lê nem verifica a planilha.",
+      status: { label: backendCheck.status === "verified" ? "Sem teste independente" : "Não verificada", tone: "neutral" },
+    },
+    {
+      key: "calendar", icon: "calendar", name: "Google Agenda",
+      description: "Integração separada para eventos de agendamento.",
+      detail: calendarStatus.detail, status: calendarStatus,
+      action: (
+        <div className="aq-system-actions">
+          <button className="aq-btn aq-system-button" type="button" onClick={verifyCalendar}
+            disabled={!ENV.hasBackend || !adminKey || calendar.status === "checking"}>
+            <Ico n="calendar" size={16}/>{calendar.status === "checking" ? "Verificando…" : "Verificar Agenda"}
+          </button>
+          {!["idle", "checking", "unconfigured", "authRequired"].includes(calendar.status) && (
+            <button className="aq-system-button aq-system-button-quiet" type="button" onClick={clearCalendarResult}>
+              Limpar resultado
+            </button>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: "whatsapp", icon: "phone", name: "WhatsApp · Meta",
+      description: "Confirmações e lembretes podem usar o gateway do Apps Script.",
+      detail: "A configuração fica nas Script Properties. Este painel não verifica o token nem confirma envio de mensagens.",
+      status: { label: "Não verificada", tone: "warning" },
+    },
+    {
+      key: "network", icon: "wifi", name: "Estado de rede do navegador",
+      description: "Indicador informado por este navegador.",
+      detail: "navigator.onLine não confirma que o backend ou a internet estejam acessíveis.",
+      status: online === null
+        ? { label: "Indisponível", tone: "neutral" }
+        : online ? { label: "Online", tone: "success" } : { label: "Offline", tone: "danger" },
+    },
+    {
+      key: "service-worker", icon: "activity", name: "Service worker",
+      description: "Registro usado pelo site para recursos do PWA.",
+      detail: "Um registro não confirma que o PWA foi instalado nem que todo o site funcione offline.",
+      status: serviceWorkerStatus,
+    },
   ];
+
   return (
-    <div style={{display:"flex",flexDirection:"column",gap:S.md,animation:`fadeUp ${M.base}`}}>
-      <Card>
-        <SectionHead title="Conexões" sub="Verificações reais, feitas agora neste aparelho"
-          action={<Btn variant="secondary" size="sm" onClick={testar}>Testar de novo</Btn>}/>
-        <div style={{display:"flex",flexDirection:"column",gap:2}}>
-          {itens.map((sv,i)=>(
-            <div key={i} style={{display:"flex",alignItems:"center",gap:12,padding:"10px 12px",borderRadius:R.md,animation:`fadeUp ${M.base} ${i*40}ms both`}}>
-              <div style={{width:28,height:28,borderRadius:R.md,background:`${sv.c}10`,border:`1px solid ${sv.c}20`,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                <Ico n={sv.icon} size={12} color={sv.c}/>
+    <ShadcnCard className="aq-system-card" data-size="sm">
+      <ShadcnCardHeader className="aq-system-card-header">
+        <div className="aq-shadcn-card-heading">
+          <ShadcnCardTitle>Conexões</ShadcnCardTitle>
+          <ShadcnCardDescription>Estados verificados neste aparelho. Configuração e resposta confirmada aparecem separadas.</ShadcnCardDescription>
+        </div>
+      </ShadcnCardHeader>
+      <ShadcnCardContent className="aq-system-card-content">
+        <div className="aq-system-list">
+          {items.map(item => (
+            <article className="aq-system-row" key={item.key}>
+              <span className="aq-system-icon" aria-hidden="true"><Ico n={item.icon} size={18}/></span>
+              <div className="aq-system-row-main">
+                <div className="aq-system-row-heading">
+                  <h3>{item.name}</h3>
+                  <span className="aq-system-status" data-tone={item.status.tone} role="status" aria-live="polite">
+                    <span aria-hidden="true"/>{item.status.label}
+                  </span>
+                </div>
+                <p>{item.description}</p>
+                <details className="aq-system-diagnostic">
+                  <summary>Ver diagnóstico</summary>
+                  <p>{item.detail}</p>
+                </details>
               </div>
-              <div style={{flex:1,minWidth:0}}>
-                <div style={{color:A.textPri,fontSize:11.5,fontWeight:600}}>{sv.nome}</div>
-                <div style={{color:A.textMuted,fontSize:9}}>{sv.desc}</div>
-              </div>
-              <Badge color={sv.c} dot>{sv.txt}</Badge>
-            </div>
+              {item.action && <div className="aq-system-row-action">{item.action}</div>}
+            </article>
           ))}
         </div>
-      </Card>
-    </div>
+      </ShadcnCardContent>
+    </ShadcnCard>
   );
 };
 
@@ -4352,207 +4507,263 @@ const CentralPage = () => {
 const SystemPage = () => {
   const toast = useToast();
   const [activeTab, setActiveTab] = useState("health");
-  const now = useLiveTime();
+  const [backendCheck, setBackendCheck] = useState({ status: ENV.hasBackend ? "configured" : "unconfigured" });
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const backendRequest = useRef(0);
+  const tabRefs = useRef({});
 
-  const tabs=[{id:"health",label:"Conexões"},{id:"integr",label:"Integrações & Dados"}];
+  const retryBackend = useCallback(async () => {
+    if (!ENV.hasBackend) {
+      setBackendCheck({ status: "unconfigured" });
+      return;
+    }
+    const requestId = ++backendRequest.current;
+    setBackendCheck({ status: "checking" });
+    try {
+      const result = await api.ping();
+      if (requestId !== backendRequest.current) return;
+      if (result?.raw?.ok === true) {
+        setBackendCheck({ status: "verified", ms: result.ms });
+      } else if (result?.error) {
+        setBackendCheck({ status: "error" });
+      } else {
+        setBackendCheck({ status: "unconfirmed" });
+      }
+    } catch (error) {
+      if (requestId === backendRequest.current) setBackendCheck({ status: "error" });
+    }
+  }, []);
+
+  useEffect(() => () => { backendRequest.current += 1; }, []);
+
+  const tabs = [
+    { id: "health", label: "Conexões" },
+    { id: "integr", label: "Integrações & Dados" },
+  ];
+  const changeTabByKey = (event, index) => {
+    const key = event.key;
+    const nextIndex = key === "ArrowRight" ? (index + 1) % tabs.length
+      : key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
+        : key === "Home" ? 0
+          : key === "End" ? tabs.length - 1 : -1;
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    const nextTab = tabs[nextIndex];
+    setActiveTab(nextTab.id);
+    tabRefs.current[nextTab.id]?.focus();
+  };
+
+  const siteToken = String(ENV.SITE_TOKEN || "").trim();
+  const siteTokenConfigured = siteToken !== "" && siteToken !== "aq2025site";
+  const siteTokenStatus = !siteToken ? "Não configurado" : siteTokenConfigured ? "Configurado" : "Padrão do app";
+  const credentials = [
+    { key: "VITE_GAS_URL", label: "Backend Google Apps Script", state: ENV.hasBackend ? "Configurado" : "Não configurado", tone: ENV.hasBackend ? "neutral" : "warning", note: "URL pública do endpoint, sem exibir o valor." },
+    { key: "VITE_SITE_TOKEN", label: "Token de origem site ↔ GAS", state: siteTokenStatus, tone: siteTokenConfigured ? "neutral" : "warning", note: "Valor mascarado; VITE_* fica público no navegador." },
+    { key: "ADMIN_KEY", label: "Chave administrativa", state: "Não exibida", tone: "neutral", note: "A chave do painel é validada pelo backend; o valor de referência fica nas Script Properties." },
+    { key: "WHATSAPP_TOKEN", label: "Token WhatsApp · Meta", state: "Não consultado", tone: "warning", note: "Script Properties do Apps Script; este painel não confirma a credencial nem o envio." },
+  ];
+  const backendSummary = backendCheck.status === "unconfigured"
+    ? { label: "Não configurado", tone: "warning" }
+    : backendCheck.status === "checking"
+      ? { label: "Verificando agora", tone: "neutral" }
+      : backendCheck.status === "verified"
+        ? { label: "Confirmado · ok:true" + (Number.isFinite(backendCheck.ms) ? ` · ${backendCheck.ms} ms` : ""), tone: "success" }
+        : backendCheck.status === "unconfirmed"
+          ? { label: "Resposta sem confirmação", tone: "warning" }
+          : backendCheck.status === "error"
+            ? { label: "Sem resposta", tone: "warning" }
+            : { label: "Configurado · teste pendente", tone: "neutral" };
+
+  const restoreLocalData = () => {
+    lsClearAll();
+    configStore.set(DEFAULT_CONFIG);
+    setRestoreOpen(false);
+    toast("Dados locais removidos; padrões restaurados neste navegador", A.green, "check");
+  };
 
   return (
-    <div style={{display:"flex",flexDirection:"column",gap:S.lg}}>
-      <div>
-        <div style={{color:A.textPri,fontSize:22,fontWeight:700,letterSpacing:"-0.02em"}}>Sistema</div>
-        <div style={{color:A.textSec,fontSize:12,marginTop:4}}>
-          Conexões do site e integrações da barbearia
+    <div className="aq-system-page">
+      <header className="aq-system-page-head">
+        <div>
+          <h1>Sistema</h1>
+          <p>Conexões, integrações e persistência com o estado confirmado em cada área.</p>
         </div>
-      </div>
+      </header>
 
-      {/* v7: tabs para não mostrar tudo de uma vez */}
-      <div style={{display:"flex",gap:4,borderBottom:`1px solid ${A.border}`,paddingBottom:0}}>
-        {tabs.map(t=>(
-          <div key={t.id} onClick={()=>setActiveTab(t.id)} style={{
-            padding:"8px 16px",cursor:"pointer",fontSize:11,fontWeight:activeTab===t.id?700:400,
-            color:activeTab===t.id?A.textPri:A.textSec,
-            borderBottom:`2px solid ${activeTab===t.id?A.cyan:"transparent"}`,
-            transition:`all ${M.micro}`,
-          }}>{t.label}</div>
+      <div className="aq-system-tabs" role="tablist" aria-label="Seções do sistema">
+        {tabs.map((tab, index) => (
+          <button
+            key={tab.id}
+            ref={node => { tabRefs.current[tab.id] = node; }}
+            className="aq-system-tab"
+            type="button"
+            role="tab"
+            id={"aq-system-tab-" + tab.id}
+            aria-selected={activeTab === tab.id}
+            aria-controls={"aq-system-panel-" + tab.id}
+            tabIndex={activeTab === tab.id ? 0 : -1}
+            onClick={() => setActiveTab(tab.id)}
+            onKeyDown={event => changeTabByKey(event, index)}
+          >
+            {tab.label}
+          </button>
         ))}
       </div>
 
-      {/* ABA: Conexões — v11: só verificações REAIS (ping no GAS, agenda, internet, PWA) */}
-      {activeTab==="health"&&<SaudeReal/>}
-
-      {/* ABA: Integrações & Dados (v9) */}
-      {activeTab==="integr"&&(
-        <div style={{display:"flex",flexDirection:"column",gap:S.md,animation:`fadeUp ${M.base}`}}>
-          <Card>
-            <SectionHead title="Credenciais · via .env (P0 segurança)" sub="Nenhum segredo fica no código. Valores lidos de import.meta.env.VITE_*"/>
-            {[
-              {k:"VITE_GAS_URL",   label:"Backend Google Apps Script", val:ENV.GAS_URL},
-              {k:"VITE_SITE_TOKEN",label:"Token de origem site↔GAS",   val:ENV.SITE_TOKEN==="aq2025site"?"":ENV.SITE_TOKEN},
-              {k:"ADMIN_KEY",      label:"Senha admin (Script Properties · server-side)", val:""},
-            ].map((row,i)=>{
-              const set=!!row.val;
-              return (
-                <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 0",borderBottom:i<2?`1px solid ${A.border}`:"none"}}>
-                  <div style={{flex:1}}>
-                    <div style={{color:A.textPri,fontSize:11.5,fontWeight:600}}>{row.label}</div>
-                    <div style={{color:A.textMuted,fontSize:9,fontFamily:SHARED.fontMono}}>{row.k}</div>
-                  </div>
-                  <span style={{color:set?A.green:A.amber,fontSize:9.5,fontFamily:SHARED.fontMono}}>
-                    {set?"•••••••• definido":"não configurado"}
-                  </span>
-                  <Badge color={set?A.green:A.amber} dot>{set?"Conectado":"Pendente"}</Badge>
-                </div>
-              );
-            })}
-            <div style={{marginTop:S.md,background:`${A.amber}0A`,border:`1px solid ${A.amber}20`,borderRadius:R.md,padding:"10px 12px",color:A.textSec,fontSize:10.5,lineHeight:1.6}}>
-              Crie um arquivo <b style={{color:A.amber,fontFamily:SHARED.fontMono}}>.env.local</b> na raiz (modelo em <b style={{fontFamily:SHARED.fontMono}}>.env.example</b>) e adicione-o ao <b style={{fontFamily:SHARED.fontMono}}>.gitignore</b>.
-              A senha de admin é validada no backend — nunca trafega no front.
-            </div>
-          </Card>
-
-          <Card>
-            <SectionHead title="Persistência de dados" sub="Estado salvo em localStorage — sobrevive ao reload"/>
-            <div style={{display:"flex",gap:S.md,marginBottom:S.md}}>
-              {[
-                {l:"Configurações",v:"persistido",c:A.green},
-                {l:"Backend GAS",v:ENV.hasBackend?"online":"local-only",c:ENV.hasBackend?A.green:A.amber},
-                {l:"Modo",v:ENV.hasBackend?"Produção":"Demonstração",c:A.cyan},
-              ].map((st,i)=>(
-                <div key={i} style={{flex:1,background:A.bg3,borderRadius:R.md,padding:"10px 12px"}}>
-                  <div style={{color:A.textMuted,fontSize:9,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:4}}>{st.l}</div>
-                  <div style={{color:st.c,fontSize:13,fontWeight:700}}>{st.v}</div>
-                </div>
-              ))}
-            </div>
-            <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}>
-              <Btn variant="secondary" size="sm" onClick={async()=>{
-                if(!ENV.hasBackend){ toast("Modo demonstração — defina VITE_GAS_URL p/ conectar", A.amber, "warning"); return; }
-                toast("Testando conexão com o GAS…", A.cyan, "wifi");
-                const r = await api.ping();
-                if (r.ok)        toast(`GAS respondeu ✓ (${r.ms}ms)`, A.green, "wifi");
-                else if (r.error) toast("Falha de rede ao chamar o GAS", A.red, "warning");
-                else             toast("GAS acessível, mas exige chave admin válida", A.amber, "wifi");
-              }}><Ico n="wifi" size={11} color={A.textSec}/>Testar conexão GAS</Btn>
-              <Btn variant="danger" size="sm" onClick={()=>{ lsClearAll(); configStore.set(DEFAULT_CONFIG); toast("Dados locais limpos e restaurados ao padrão", A.amber, "warning"); }}>
-                <Ico n="warning" size={11} color={A.red}/>Restaurar dados
-              </Btn>
-            </div>
-          </Card>
-
-          <Card>
-            <SectionHead title="WhatsApp Gateway" sub="Configurável em Configurações → Barbearia"/>
-            <div style={{color:A.textSec,fontSize:11,lineHeight:1.6}}>
-              O status do gateway depende do <b style={{fontFamily:SHARED.fontMono,color:A.textPri}}>WHATSAPP_TOKEN</b> (Script Properties do GAS, server-side).
-              Sem backend (VITE_GAS_URL) o sistema opera em modo demonstração: agendar/cancelar/enviar
-              são simulados (toast), sem chamadas reais à Meta Cloud API.
-            </div>
-          </Card>
-        </div>
-      )}
-
-      {/* ABA: Design Tokens */}
-      {activeTab==="tokens"&&(
-        <div style={{display:"flex",gap:S.md,animation:`fadeUp ${M.base}`}}>
-          <Card style={{flex:1}}>
-            <SectionHead title="Paleta — Admin" sub="Enterprise Silence"/>
-            <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
-              {[{c:A.blue,n:"Blue"},{c:A.cyan,n:"Cyan"},{c:A.green,n:"Green"},{c:A.amber,n:"Amber"},
-                {c:A.red,n:"Red"},{c:A.purple,n:"Purple"},{c:A.textPri,n:"TextPri"},{c:A.textSec,n:"TextSec"},{c:A.bg3,n:"Surface"}].map(({c,n})=>(
-                <div key={n} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:4}}>
-                  <div style={{width:32,height:32,borderRadius:R.md,background:c,border:`1px solid ${c}44`}}/>
-                  <span style={{color:A.textSec,fontSize:8,fontFamily:SHARED.fontMono}}>{n}</span>
-                </div>
-              ))}
-            </div>
-          </Card>
-          <Card style={{flex:1}}>
-            <SectionHead title="Paleta — Cliente" sub="Luxury Silence"/>
-            <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
-              {[{c:C.bg0,n:"bg-0"},{c:C.bg2,n:"bg-2"},{c:C.gold,n:"gold"},{c:C.bronze,n:"bronze"},{c:C.white,n:"white"},{c:C.muted,n:"muted"}].map(({c,n})=>(
-                <div key={n} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:4}}>
-                  <div style={{width:32,height:32,borderRadius:R.md,background:c,border:"1px solid #333"}}/>
-                  <span style={{color:A.textSec,fontSize:8,fontFamily:SHARED.fontMono}}>{n}</span>
-                </div>
-              ))}
-            </div>
-          </Card>
-          <Card style={{flex:1}}>
-            <SectionHead title="System Rhythm" sub="Motion tokens"/>
-            {[["micro","120ms · hover, focus"],["base","220ms · estado→estado"],["enter","380ms · entrada"],
-              ["spring","360ms · confirmações"]].map(([k,v],i)=>(
-              <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"6px 0",borderBottom:`1px solid ${A.border}`}}>
-                <span style={{color:A.textSec,fontSize:10}}>{k}</span>
-                <span style={{color:A.cyan,fontSize:9,fontFamily:SHARED.fontMono}}>{v}</span>
+      <div className="aq-system-tab-panel" role="tabpanel" id="aq-system-panel-health" aria-labelledby="aq-system-tab-health" tabIndex={0} hidden={activeTab !== "health"}>
+          <SaudeReal backendCheck={backendCheck} onRetryBackend={retryBackend}/>
+      </div>
+      <div className="aq-system-tab-panel aq-system-integrations" role="tabpanel" id="aq-system-panel-integr" aria-labelledby="aq-system-tab-integr" tabIndex={0} hidden={activeTab !== "integr"}>
+          <ShadcnCard className="aq-system-card" data-size="sm">
+            <ShadcnCardHeader className="aq-system-card-header">
+              <div className="aq-shadcn-card-heading">
+                <ShadcnCardTitle>Credenciais e configuração</ShadcnCardTitle>
+                <ShadcnCardDescription>Valores sensíveis permanecem mascarados. Um item definido não significa que a integração respondeu.</ShadcnCardDescription>
               </div>
-            ))}
-          </Card>
-        </div>
-      )}
+            </ShadcnCardHeader>
+            <ShadcnCardContent className="aq-system-card-content">
+              <dl className="aq-system-credentials">
+                {credentials.map(item => (
+                  <div className="aq-system-credential" key={item.key}>
+                    <div className="aq-system-credential-copy">
+                      <dt>{item.label}</dt>
+                      <dd><code>{item.key}</code><span>{item.note}</span></dd>
+                    </div>
+                    <span className="aq-system-status" data-tone={item.tone}>{item.state}</span>
+                  </div>
+                ))}
+              </dl>
+              <details className="aq-system-disclosure">
+                <summary>Onde configurar</summary>
+                <div className="aq-system-disclosure-copy">
+                  <p><code>VITE_GAS_URL</code> e <code>VITE_SITE_TOKEN</code> são valores públicos de build definidos em <code>.env.local</code>. Não coloque <code>ADMIN_KEY</code> ou tokens da Meta em variáveis <code>VITE_*</code>.</p>
+                  <p>A chave de admin, o token WhatsApp e as demais credenciais do Google Apps Script ficam nas Script Properties, conforme o guia de backend.</p>
+                </div>
+              </details>
+            </ShadcnCardContent>
+          </ShadcnCard>
 
-      {/* ABA: Motor */}
-      {activeTab==="motor"&&(
-        <div style={{display:"flex",gap:S.md,animation:`fadeUp ${M.base}`}}>
-          <Card style={{flex:1}}>
-            <SectionHead title="Motor Comportamental v2" sub="Regras de pontuação"/>
-            {[["Score inicial","10 pts"],["Dias > 60 sem visitar","-4 pts"],["Dias > 30 sem visitar","-2 pts"],
-              ["Cancelamentos > 2","-3 pts"],["Cancelamentos > 0","-1 pt"],
-              ["Visitas > 20","+2 pts"],["Visitas > 10","+1 pt"]].map(([k,v],i)=>(
-              <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"7px 0",borderBottom:`1px solid ${A.border}`}}>
-                <span style={{color:A.textSec,fontSize:10}}>{k}</span>
-                <span style={{
-                  color:v.startsWith("-")?A.red:v.startsWith("+")?A.green:A.amber,
-                  fontSize:10,fontWeight:700,fontFamily:SHARED.fontMono
-                }}>{v}</span>
+          <ShadcnCard className="aq-system-card" data-size="sm">
+            <ShadcnCardHeader className="aq-system-card-header aq-system-card-header-wrap">
+              <div className="aq-shadcn-card-heading">
+                <ShadcnCardTitle>Persistência de dados</ShadcnCardTitle>
+                <ShadcnCardDescription>O painel mantém configurações neste navegador; dados de operação são atendidos pelo backend quando configurado.</ShadcnCardDescription>
               </div>
-            ))}
-          </Card>
-          <Card style={{flex:1}}>
-            <SectionHead title="IPE — Pesos" sub="Priorização por impacto"/>
-            {[
-              {tipo:"faltaHoje",score:95,fin:65},
-              {tipo:"vagoPremium",score:80,fin:90},
-              {tipo:"vipReativacao",score:70,fin:80},
-              {tipo:"waitlistAtiva",score:65,fin:55},
-            ].map((w,i)=>(
-              <div key={i} style={{padding:"9px 0",borderBottom:i<3?`1px solid ${A.border}`:"none"}}>
-                <div style={{color:A.textPri,fontSize:11,fontWeight:600,marginBottom:5}}>{w.tipo}</div>
-                <div style={{display:"flex",gap:S.md}}>
-                  <div style={{flex:1}}>
-                    <div style={{color:A.textMuted,fontSize:8,marginBottom:3}}>Score (40%)</div>
-                    <MiniBar pct={w.score} color={A.cyan} height={3}/>
-                    <span style={{color:A.cyan,fontSize:8,fontFamily:SHARED.fontMono}}>{w.score}</span>
-                  </div>
-                  <div style={{flex:1}}>
-                    <div style={{color:A.textMuted,fontSize:8,marginBottom:3}}>Financeiro (60%)</div>
-                    <MiniBar pct={w.fin} color={A.green} height={3}/>
-                    <span style={{color:A.green,fontSize:8,fontFamily:SHARED.fontMono}}>{w.fin}</span>
-                  </div>
-                  <div style={{flexShrink:0,textAlign:"right"}}>
-                    <div style={{color:A.textMuted,fontSize:8,marginBottom:3}}>Final</div>
-                    <span style={{color:A.amber,fontSize:10,fontWeight:700,fontFamily:SHARED.fontMono}}>
-                      {((w.score*.4)+(w.fin*.6)).toFixed(0)}
-                    </span>
-                  </div>
+              <button className="aq-btn aq-system-danger" type="button" onClick={() => setRestoreOpen(true)}>
+                <Ico n="warning" size={16}/>Restaurar dados locais
+              </button>
+            </ShadcnCardHeader>
+            <ShadcnCardContent className="aq-system-card-content">
+              <div className="aq-system-data-summary">
+                <div>
+                  <span>Configurações locais</span>
+                  <strong>Persistidas neste navegador</strong>
+                </div>
+                <div>
+                  <span>Backend GAS</span>
+                  <strong data-tone={backendSummary.tone}>{backendSummary.label}</strong>
+                </div>
+                <div>
+                  <span>Planilha</span>
+                  <strong data-tone="warning">Sem teste independente</strong>
+                </div>
+                <div>
+                  <span>WhatsApp e Agenda</span>
+                  <strong data-tone="warning">Verificação própria necessária</strong>
                 </div>
               </div>
-            ))}
-          </Card>
-          <Card style={{flex:1}}>
-            <SectionHead title="Scores Atuais" sub="DB calculado dinamicamente"/>
-            <div style={{overflowY:"auto",maxHeight:300}}>
-              {DB.clientes.sort((a,b)=>b.score-a.score).map((c,i)=>(
-                <div key={i} style={{display:"flex",alignItems:"center",gap:8,padding:"7px 0",
-                  borderBottom:i<DB.clientes.length-1?`1px solid ${A.border}`:"none"}}>
-                  <Avatar nome={c.nome} size={26} color={BE.prioridade(c.score).color}/>
-                  <div style={{flex:1,minWidth:0}}>
-                    <div style={{color:A.textPri,fontSize:10.5,fontWeight:600,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{c.nome}</div>
-                  </div>
-                  <ScoreDot score={c.score}/>
+              <details className="aq-system-disclosure">
+                <summary>Como os dados são verificados</summary>
+                <div className="aq-system-disclosure-copy">
+                  <p>O botão de backend em Conexões consulta somente o endpoint <code>ping</code>. Uma resposta válida precisa retornar <code>ok: true</code>; isso não confirma leitura da planilha.</p>
+                  <p>Google Agenda tem consulta separada e exige sessão administrativa. WhatsApp fica configurado no Apps Script; nenhuma mensagem é enviada por esta tela.</p>
+                  <p>Restaurar remove as chaves locais do sistema Aquino neste navegador e grava a configuração padrão. Não altera planilha, agenda ou serviços externos.</p>
                 </div>
-              ))}
-            </div>
-          </Card>
+              </details>
+            </ShadcnCardContent>
+          </ShadcnCard>
+
+          <ShadcnCard className="aq-system-card" data-size="sm">
+            <ShadcnCardHeader className="aq-system-card-header">
+              <div className="aq-shadcn-card-heading">
+                <ShadcnCardTitle>WhatsApp Gateway</ShadcnCardTitle>
+                <ShadcnCardDescription>Configuração do gateway em Configurações → Barbearia e nas Script Properties.</ShadcnCardDescription>
+              </div>
+              <span className="aq-system-status" data-tone="warning">Não verificado</span>
+            </ShadcnCardHeader>
+            <ShadcnCardContent className="aq-system-card-content">
+              <p className="aq-system-summary">O painel não consulta o token da Meta nem confirma entrega de mensagens. Em modo de demonstração, ações de envio são simuladas localmente.</p>
+              <details className="aq-system-disclosure">
+                <summary>Detalhes da integração</summary>
+                <div className="aq-system-disclosure-copy">
+                  <p><code>WHATSAPP_TOKEN</code>, <code>PHONE_NUMBER_ID</code> e segredos associados ficam nas Script Properties do Apps Script. Eles nunca devem ser colocados no frontend.</p>
+                  <p>Use o guia Meta WhatsApp para configuração manual. A tela não envia dados reais nem executa teste de entrega.</p>
+                </div>
+              </details>
+            </ShadcnCardContent>
+          </ShadcnCard>
+
+          <ShadcnCard className="aq-system-card" data-size="sm">
+            <ShadcnCardContent className="aq-system-card-content aq-system-diagnostics-content">
+              <details className="aq-system-project-diagnostics">
+                <summary>Diagnósticos do sistema e indicadores</summary>
+                <div className="aq-system-diagnostic-grid">
+                  <section>
+                    <h3>Paleta do painel</h3>
+                    <div className="aq-system-swatches">
+                      {[{ c:A.blue,n:"Blue" },{ c:A.cyan,n:"Cyan" },{ c:A.green,n:"Green" },{ c:A.amber,n:"Amber" },{ c:A.red,n:"Red" },{ c:A.purple,n:"Purple" },{ c:A.textPri,n:"Texto" },{ c:A.textSec,n:"Apoio" },{ c:A.bg3,n:"Superfície" }].map(({c,n})=>(<span key={n}><i style={{background:c}}/>{n}</span>))}
+                    </div>
+                  </section>
+                  <section>
+                    <h3>Paleta do cliente</h3>
+                    <div className="aq-system-swatches">
+                      {[{ c:C.bg0,n:"bg-0" },{ c:C.bg2,n:"bg-2" },{ c:C.gold,n:"gold" },{ c:C.bronze,n:"bronze" },{ c:C.white,n:"white" },{ c:C.muted,n:"muted" }].map(({c,n})=>(<span key={n}><i style={{background:c}}/>{n}</span>))}
+                    </div>
+                  </section>
+                  <section>
+                    <h3>System Rhythm</h3>
+                    <dl className="aq-system-rhythm">
+                      {[ ["micro","120 ms · foco e hover"], ["base","220 ms · mudança de estado"], ["enter","380 ms · entrada"], ["spring","360 ms · confirmação"] ].map(([name,value])=>(<div key={name}><dt>{name}</dt><dd>{value}</dd></div>))}
+                    </dl>
+                  </section>
+                  <section>
+                    <h3>Motor comportamental v2</h3>
+                    <dl className="aq-system-rhythm">
+                      {[ ["Score inicial","10 pts"], ["Mais de 60 dias sem visita","−4 pts"], ["Mais de 30 dias sem visita","−2 pts"], ["Mais de 2 cancelamentos","−3 pts"], ["Com cancelamentos","−1 pt"], ["Mais de 20 visitas","+2 pts"], ["Mais de 10 visitas","+1 pt"] ].map(([name,value])=>(<div key={name}><dt>{name}</dt><dd>{value}</dd></div>))}
+                    </dl>
+                  </section>
+                  <section>
+                    <h3>IPE · pesos de priorização</h3>
+                    <div className="aq-system-ipe-list">
+                      {[{tipo:"Falta hoje",score:95,fin:65},{tipo:"Vaga premium",score:80,fin:90},{tipo:"VIP para reativação",score:70,fin:80},{tipo:"Fila ativa",score:65,fin:55}].map(item=>{
+                        const final=((item.score*.4)+(item.fin*.6)).toFixed(0);
+                        return <div key={item.tipo}><strong>{item.tipo}</strong><span>Score {item.score}% · Financeiro {item.fin}% · Final {final}</span><div><i style={{width:`${final}%`}}/></div></div>;
+                      })}
+                    </div>
+                  </section>
+                  <section>
+                    <h3>Scores atuais</h3>
+                    <ul className="aq-system-current-scores">
+                      {[...DB.clientes].sort((a,b)=>b.score-a.score).map(client=>(<li key={client.id || client.nome}><span>{client.nome}</span><ScoreDot score={client.score}/></li>))}
+                    </ul>
+                    <p className="aq-system-diagnostic-note">Lista baseada nos dados locais carregados pelo painel.</p>
+                  </section>
+                </div>
+              </details>
+            </ShadcnCardContent>
+          </ShadcnCard>
         </div>
+
+      {restoreOpen && (
+        <AdminDialog title="Restaurar dados locais?" variant="aq-system-restore-dialog" onClose={() => setRestoreOpen(false)}>
+          <div className="aq-dialog-body aq-system-restore-body">
+            <p>Esta ação remove os dados AQUINO salvos neste navegador e grava a configuração padrão local. Ela não altera dados da planilha ou de serviços externos.</p>
+            <div className="aq-system-restore-actions">
+              <button className="aq-btn" type="button" data-initial-focus onClick={() => setRestoreOpen(false)}>Cancelar</button>
+              <button className="aq-btn aq-system-danger" type="button" onClick={restoreLocalData}>Restaurar dados locais</button>
+            </div>
+          </div>
+        </AdminDialog>
       )}
     </div>
   );
@@ -4577,117 +4788,311 @@ const ConfigPage = () => {
   const toast = useToast();
   const cfg = useStore(configStore);
   const [tab, setTab] = useState("servicos");
+  const groups = [
+    { label:"Catálogo", items:[{id:"servicos",label:"Serviços & Preços"},{id:"barbeiros",label:"Barbeiros"},{id:"produtos",label:"Produtos"}] },
+    { label:"Agenda", items:[{id:"horarios",label:"Horários"},{id:"bloqueios",label:"Bloqueios"},{id:"operacao",label:"Operação"},{id:"agenda",label:"Google Agenda"}] },
+    { label:"Comercial", items:[{id:"descontos",label:"Descontos"},{id:"metas",label:"Metas"}] },
+    { label:"Negócio", items:[{id:"barbearia",label:"Barbearia"}] },
+  ];
+  const tabs = groups.flatMap(group => group.items);
+  const activeTab = tabs.find(item => item.id === tab) || tabs[0];
+  const CONFIG_SERVER_SIGNATURE_KEY = "config_server_signature_v1";
+  const serverPayload = config => ({
+    barbearia:config.barbearia,
+    servicos:config.servicos,
+    barbeiros:config.barbeiros || [],
+    horarios:config.horarios,
+    operacao:config.operacao,
+    fidelidade:config.fidelidade,
+    descontos:config.descontos,
+    metas:config.metas,
+    sorteio:config.sorteio,
+    projeto:config.projeto,
+    produtos:config.produtos,
+  });
+  const signatureFor = config => JSON.stringify(serverPayload(config || {}));
+  const [serverSavedSignature, setServerSavedSignature] = useState(() => lsGet(CONFIG_SERVER_SIGNATURE_KEY, null));
+  const [configLoadStatus, setConfigLoadStatus] = useState({ state:"idle", message:"" });
+  const [configSaveStatus, setConfigSaveStatus] = useState({ state:"idle", message:"" });
+  const configLoadRequest = useRef(0);
+  const currentConfigSignature = signatureFor(cfg);
+  const configDirty = ENV.hasBackend && serverSavedSignature !== null && currentConfigSignature !== serverSavedSignature;
+  const loadConfig = useCallback(async () => {
+    if (!ENV.hasBackend) {
+      setConfigLoadStatus({ state:"demo", message:"As alterações são salvas neste navegador. Conecte o backend para enviá-las ao portal." });
+      return;
+    }
+    const request = ++configLoadRequest.current;
+    const original = configStore.get();
+    const originalSignature = signatureFor(original);
+    const knownServerSignature = lsGet(CONFIG_SERVER_SIGNATURE_KEY, null);
+    setConfigLoadStatus({ state:"loading", message:"Carregando a configuração do servidor. Suas alterações locais continuam salvas." });
+    try {
+      const response = await api.getConfig();
+      const remote = response && response.config;
+      if (request !== configLoadRequest.current) return;
+      if (!remote || typeof remote !== "object") throw new Error("Resposta de configuração indisponível");
+      const current = configStore.get();
+      const merged = {
+        ...current,
+        ...remote,
+        fidelidade:{ ...(current.fidelidade || {}), ...(remote.fidelidade || {}) },
+        descontos:{ ...(current.descontos || {}), ...(remote.descontos || {}) },
+        metas:{ ...(current.metas || {}), ...(remote.metas || {}) },
+        sorteio:{ ...(current.sorteio || {}), ...(remote.sorteio || {}) },
+        projeto:{ ...(current.projeto || {}), ...(remote.projeto || {}) },
+      };
+      const currentSignature = signatureFor(current);
+      const knownDraft = !!knownServerSignature && originalSignature !== knownServerSignature;
+      const safeToHydrate = current === original && !knownDraft;
+      const remoteSignature = signatureFor(remote);
+      if (safeToHydrate) configStore.set(merged);
+      const baselineSignature = safeToHydrate ? signatureFor(merged) : knownServerSignature || remoteSignature;
+      setServerSavedSignature(baselineSignature);
+      if (!knownServerSignature) lsSet(CONFIG_SERVER_SIGNATURE_KEY, baselineSignature);
+      setConfigLoadStatus({
+        state:"success",
+        message:safeToHydrate
+          ? "Configuração carregada do servidor."
+          : currentSignature !== (knownServerSignature || remoteSignature)
+            ? "Seu rascunho local foi preservado. Salve para enviá-lo ao servidor."
+            : "A consulta terminou após uma edição; a configuração local foi preservada.",
+      });
+    } catch (error) {
+      if (request === configLoadRequest.current) {
+        setConfigLoadStatus({ state:"error", message:"Não foi possível carregar a configuração do servidor. A versão local foi preservada; tente novamente." });
+      }
+    }
+  }, []);
+  useEffect(() => {
+    loadConfig();
+    return () => { configLoadRequest.current += 1; };
+  }, [loadConfig]);
   // P1-1: ao abrir o painel, puxa a config rica do backend (serviços/barbeiros/barbearia/horários)
   // para o dono editar a FONTE REAL que o portal lê — não mais só o estado do navegador.
-  useEffect(() => {
-    if (!ENV.hasBackend) return;
-    let vivo = true;
-    api.getConfig().then(r => {
-      const c = r && (r.config || null);
-      if (vivo && c && typeof c === "object") {
-        configStore.set(prev => ({ ...prev, ...c,
-          fidelidade: { ...(prev.fidelidade||{}), ...(c.fidelidade||{}) },
-          descontos:  { ...(prev.descontos||{}),  ...(c.descontos||{}) },
-          metas:      { ...(prev.metas||{}),      ...(c.metas||{}) },
-          sorteio:    { ...(prev.sorteio||{}),    ...(c.sorteio||{}) },
-          projeto:    { ...(prev.projeto||{}),    ...(c.projeto||{}) } }));
-      }
-    }).catch(()=>{});
-    return () => { vivo = false; };
-  }, []);
-  const tabs=[
-    {id:"servicos",label:"Serviços & Preços"},
-    {id:"barbeiros",label:"Barbeiros"},
-    {id:"horarios",label:"Horários"},
-    {id:"bloqueios",label:"Bloqueios"},
-    {id:"operacao",label:"Operação"},
-    {id:"descontos",label:"Descontos"},
-    {id:"metas",label:"Metas"},
-    {id:"produtos",label:"Produtos"},
-    {id:"barbearia",label:"Barbearia"},
-    {id:"agenda",label:"Google Agenda"},
-  ];
   // v8: bloqueios de horário (folga/feriado)
   const [bloqueios, setBloqueios] = useState([]);
+  const [bloqueiosStatus, setBloqueiosStatus] = useState({ state:"idle", message:"" });
+  const [bloqueioAcaoStatus, setBloqueioAcaoStatus] = useState({ state:"idle", message:"", type:"" });
+  const [bloqueioBusy, setBloqueioBusy] = useState(false);
+  const bloqueiosRequest = useRef(0);
   const [blForm, setBlForm] = useState({ dataIni:"", dataFim:"", horaIni:"", horaFim:"", tipo:"folga", motivo:"" });
-  const carregarBloqueios = () => { if(!ENV.hasBackend) return; api.bloqueioListar(adminKeyStore.get()).then(r=>{ if(r&&r.bloqueios) setBloqueios(r.bloqueios); }).catch(()=>{}); };
-  useEffect(()=>{ if(tab==="bloqueios") carregarBloqueios(); }, [tab]);
+  const carregarBloqueios = useCallback(async () => {
+    if (!ENV.hasBackend) {
+      setBloqueiosStatus({ state:"demo", message:"A lista de bloqueios exige o backend conectado." });
+      return;
+    }
+    const request = ++bloqueiosRequest.current;
+    setBloqueiosStatus({ state:"loading", message:"Carregando bloqueios…" });
+    try {
+      const response = await api.bloqueioListar(adminKeyStore.get());
+      if (request !== bloqueiosRequest.current) return;
+      if (response && Array.isArray(response.bloqueios)) {
+        setBloqueios(response.bloqueios);
+        setBloqueiosStatus({ state:"success", message:"Bloqueios carregados do servidor." });
+      } else {
+        setBloqueiosStatus({ state:"error", message:"Não foi possível carregar os bloqueios. Confira o acesso e tente novamente." });
+      }
+    } catch (error) {
+      if (request === bloqueiosRequest.current) setBloqueiosStatus({ state:"error", message:"Falha de rede ao carregar os bloqueios. Tente novamente." });
+    }
+  }, []);
+  useEffect(()=>{ if(tab==="bloqueios") carregarBloqueios(); }, [tab, carregarBloqueios]);
   const criarBloqueio = async () => {
-    if(!ENV.hasBackend){ toast("Conecte o backend p/ salvar bloqueios", A.amber, "warning"); return; }
-    if(!blForm.dataIni){ toast("Informe a data inicial", A.amber, "warning"); return; }
-    const r = await api.bloqueioCriar(adminKeyStore.get(), blForm);
-    if(r&&r.success){ toast("Bloqueio criado ✓", A.green, "check"); setBlForm({ dataIni:"", dataFim:"", horaIni:"", horaFim:"", tipo:"folga", motivo:"" }); carregarBloqueios(); }
-    else toast((r&&r.error)||"Não foi possível criar", A.amber, "warning");
+    if(!ENV.hasBackend){ setBloqueioAcaoStatus({ state:"error", type:"create", message:"Conecte o backend para salvar bloqueios." }); return; }
+    if(!blForm.dataIni){ setBloqueioAcaoStatus({ state:"error", type:"create", message:"Informe a data inicial." }); return; }
+    setBloqueioBusy(true);
+    setBloqueioAcaoStatus({ state:"pending", type:"create", message:"Salvando bloqueio no servidor…" });
+    try {
+      const r = await api.bloqueioCriar(adminKeyStore.get(), blForm);
+      if(r&&r.success){
+        setBloqueioAcaoStatus({ state:"success", type:"create", message:"Bloqueio salvo no servidor." });
+        setBlForm({ dataIni:"", dataFim:"", horaIni:"", horaFim:"", tipo:"folga", motivo:"" });
+        await carregarBloqueios();
+      } else {
+        setBloqueioAcaoStatus({ state:"error", type:"create", message:"O servidor recusou o bloqueio. " + ((r&&(r.error||r.erro))||"Confira os dados e tente novamente.") });
+      }
+    } catch (error) {
+      setBloqueioAcaoStatus({ state:"error", type:"create", message:"Falha de rede ao salvar. O formulário foi mantido; tente novamente." });
+    } finally { setBloqueioBusy(false); }
   };
-  const removerBloqueio = async (id) => {
-    if(typeof window!=="undefined" && !window.confirm("Remover este bloqueio?")) return;
-    const r = await api.bloqueioRemover(adminKeyStore.get(), id);
-    if(r&&r.success){ toast("Bloqueio removido", A.textSec, "check"); carregarBloqueios(); }
-    else toast((r&&r.error)||"Não foi possível remover", A.amber, "warning");
+  const removerBloqueio = async (id, confirmado = false) => {
+    if(!confirmado && typeof window!=="undefined" && !window.confirm("Remover este bloqueio do servidor?")) return;
+    setBloqueioBusy(true);
+    setBloqueioAcaoStatus({ state:"pending", type:"remove", id, message:"Removendo bloqueio do servidor…" });
+    try {
+      const r = await api.bloqueioRemover(adminKeyStore.get(), id);
+      if(r&&r.success){
+        setBloqueioAcaoStatus({ state:"success", type:"remove", message:"Bloqueio removido do servidor." });
+        await carregarBloqueios();
+      } else {
+        setBloqueioAcaoStatus({ state:"error", type:"remove", id, message:"O servidor não removeu o bloqueio. " + ((r&&(r.error||r.erro))||"Tente novamente.") });
+      }
+    } catch (error) {
+      setBloqueioAcaoStatus({ state:"error", type:"remove", id, message:"Falha de rede ao remover o bloqueio. Tente novamente." });
+    } finally { setBloqueioBusy(false); }
   };
 
   // v10: integração com o Google Agenda (onde os agendamentos são salvos)
   const [cal, setCal] = useState({ calendarId:"", status:"", nome:"" });
   const [calBusy, setCalBusy] = useState(false);
-  const carregarCalendario = () => { if(!ENV.hasBackend) return; api.calendarioGet(adminKeyStore.get()).then(r=>{ if(r&&r.success) setCal({ calendarId:r.calendarId||"", status:r.status||"", nome:r.nome||"" }); }).catch(()=>{}); };
-  useEffect(()=>{ if(tab==="agenda") carregarCalendario(); }, [tab]);
+  const [calLoadStatus, setCalLoadStatus] = useState({ state:"idle", message:"" });
+  const [calSaveStatus, setCalSaveStatus] = useState({ state:"idle", message:"" });
+  const [calSavedId, setCalSavedId] = useState(null);
+  const calRequest = useRef(0);
+  const calEditVersion = useRef(0);
+  const carregarCalendario = useCallback(async () => {
+    if (!ENV.hasBackend) {
+      setCalLoadStatus({ state:"demo", message:"A integração Google Agenda exige o backend conectado." });
+      return;
+    }
+    const request = ++calRequest.current;
+    const editVersion = calEditVersion.current;
+    setCalLoadStatus({ state:"loading", message:"Consultando Google Agenda…" });
+    try {
+      const response = await api.calendarioGet(adminKeyStore.get());
+      if (request !== calRequest.current) return;
+      if (response && response.success) {
+        const saved = { calendarId:response.calendarId || "", status:response.status || "", nome:response.nome || "" };
+        if (calEditVersion.current === editVersion) {
+          setCal(saved);
+          setCalSavedId(saved.calendarId);
+        }
+        setCalLoadStatus({ state:"success", message:calEditVersion.current === editVersion
+          ? "Configuração da agenda carregada."
+          : "A consulta terminou após uma edição; o campo local foi preservado." });
+      } else {
+        setCalLoadStatus({ state:"error", message:"Não foi possível consultar a agenda. Confira o acesso e tente novamente." });
+      }
+    } catch (error) {
+      if (request === calRequest.current) setCalLoadStatus({ state:"error", message:"Falha de rede ao consultar a agenda. Tente novamente." });
+    }
+  }, []);
+  useEffect(()=>{ if(tab==="agenda") carregarCalendario(); }, [tab, carregarCalendario]);
   const salvarCalendario = async () => {
     if(!ENV.hasBackend){ toast("Conecte o backend p/ vincular a agenda", A.amber, "warning"); return; }
     setCalBusy(true);
+    setCalSaveStatus({ state:"pending", message:"Salvando vínculo no servidor…" });
+    const submittedId = (cal.calendarId||"").trim();
+    const editVersion = calEditVersion.current;
     try {
-      const r = await api.calendarioSalvar(adminKeyStore.get(), (cal.calendarId||"").trim());
+      const r = await api.calendarioSalvar(adminKeyStore.get(), submittedId);
       if(r&&r.success){
-        setCal({ calendarId:r.calendarId||"", status:r.status||"", nome:r.nome||"" });
-        toast(r.calendarId ? `Agenda vinculada ✓${r.nome?` (${r.nome})`:""}` : "Agenda desvinculada — salvando só na planilha", A.green, "check");
-      } else toast((r&&(r.msg||r.error))||"Não foi possível salvar", A.amber, "warning");
-    } catch(e){ toast("Falha de rede ao salvar", A.red, "warning"); }
+        const saved = { calendarId:r.calendarId||"", status:r.status||"", nome:r.nome||"" };
+        setCalSavedId(saved.calendarId);
+        if(calEditVersion.current === editVersion) setCal(saved);
+        setCalSaveStatus({ state:"success", message:saved.calendarId ? "Google Agenda vinculada no servidor." : "Vínculo removido; novos agendamentos serão salvos somente na planilha." });
+        toast(r.calendarId ? "Agenda vinculada" + (r.nome ? " (" + r.nome + ")" : "") : "Agenda desvinculada — salvando só na planilha", A.green, "check");
+      } else {
+        setCalSaveStatus({ state:"error", message:"O servidor recusou o vínculo. " + ((r&&(r.msg||r.error))||"Confira o ID e tente novamente.") });
+        toast((r&&(r.msg||r.error))||"Não foi possível salvar", A.amber, "warning");
+      }
+    } catch(e){
+      setCalSaveStatus({ state:"error", message:"Falha de rede ao salvar. O ID digitado foi mantido; tente novamente." });
+      toast("Falha de rede ao salvar", A.red, "warning");
+    }
     setCalBusy(false);
   };
 
-  // Salva a CONFIG RICA no backend (P1-1) — inclui agora os descontos por múltiplos serviços.
-  // Reaproveitado pelos botões "Salvar" das abas Barbearia e Descontos: o que o dono edita
-  // aqui CHEGA ao portal do cliente (que lê serviços/barbeiros/descontos do backend).
+  // O formato de configuração e o desafio de acesso do GAS permanecem os existentes.
   const salvarConfigGAS = async () => {
-    const gasConfig = {
-      barbearia:  cfg.barbearia,
-      servicos:   cfg.servicos,
-      barbeiros:  cfg.barbeiros || [],
-      horarios:   cfg.horarios,
-      operacao:   cfg.operacao,
-      fidelidade: cfg.fidelidade,
-      descontos:  cfg.descontos,
-      metas:      cfg.metas,
-      sorteio:    cfg.sorteio,
-      projeto:    cfg.projeto,
-      produtos:   cfg.produtos,
-    };
-    if(!ENV.hasBackend){ toast("Salvo localmente (modo demonstração)", A.green, "check"); return; }
-    const key = window.prompt("Chave de admin (ADMIN_KEY do GAS) para salvar no backend:");
-    if(!key) { toast("Salvamento no backend cancelado", A.textSec, "warning"); return; }
+    const gasConfig = serverPayload(cfg);
+    if(!ENV.hasBackend){
+      setConfigSaveStatus({ state:"demo", message:"As alterações já estão salvas neste navegador. O backend não está conectado." });
+      return { success:false, demo:true };
+    }
+    const key = typeof window !== "undefined" && typeof window.prompt === "function"
+      ? window.prompt("Chave de admin (ADMIN_KEY do GAS) para salvar no backend:")
+      : "";
+    if(!key) {
+      setConfigSaveStatus({ state:"cancelled", message:"Envio cancelado. Suas alterações continuam salvas neste navegador." });
+      toast("Salvamento no backend cancelado", A.textSec, "warning");
+      return { success:false, cancelled:true };
+    }
+    setConfigSaveStatus({ state:"pending", message:"Enviando a configuração ao servidor…" });
     try {
       const r = await api.salvarConfig(key, gasConfig);
-      toast(r&&r.success?"Configuração salva no GAS ✓ (já vale no portal do cliente)":(r&&(r.error||r.erro))||"GAS recusou a chave admin", r&&r.success?A.green:A.amber, r&&r.success?"check":"warning");
-    } catch(e){ toast("Falha de rede ao salvar no GAS", A.red, "warning"); }
+      if(r&&r.success){
+        const savedSignature = JSON.stringify(gasConfig);
+        setServerSavedSignature(savedSignature);
+        lsSet(CONFIG_SERVER_SIGNATURE_KEY, savedSignature);
+        setConfigSaveStatus({ state:"success", message:"Configuração enviada ao GAS e disponível ao portal do cliente." });
+        toast("Configuração salva no GAS ✓ (já vale no portal do cliente)", A.green, "check");
+        if(tab==="metas") carregarMetas();
+        return r;
+      }
+      const reason = r&&(r.error||r.erro);
+      setConfigSaveStatus({ state:"error", message:"O servidor recusou o salvamento." + (reason ? " (" + reason + "). Confira a chave de admin e tente novamente." : " Confira a chave de admin e tente novamente.") });
+      toast(reason||"GAS recusou a chave admin", A.amber, "warning");
+      return r || { success:false };
+    } catch(e){
+      setConfigSaveStatus({ state:"error", message:"Falha de rede ao salvar. Suas alterações locais foram mantidas; tente novamente." });
+      toast("Falha de rede ao salvar no GAS", A.red, "warning");
+      return { success:false, networkError:true };
+    }
   };
 
   // v13: metas de vendas da equipe — carrega o ranking real (faturamento × meta) do backend.
   const [metasData, setMetasData] = useState(null);
-  const carregarMetas = () => { if(!ENV.hasBackend) return; api.metasPainel(adminKeyStore.get()).then(r=>{ if(r&&r.success) setMetasData(r); }).catch(()=>{}); };
-  useEffect(()=>{ if(tab==="metas") carregarMetas(); }, [tab]);
+  const [metasStatus, setMetasStatus] = useState({ state:"idle", message:"" });
+  const metasRequest = useRef(0);
+  const carregarMetas = useCallback(async () => {
+    if(!ENV.hasBackend){
+      setMetasStatus({ state:"demo", message:"O ranking é carregado do servidor quando o backend está conectado." });
+      return;
+    }
+    const request = ++metasRequest.current;
+    setMetasStatus({ state:"loading", message:"Atualizando o ranking do servidor…" });
+    try {
+      const response = await api.metasPainel(adminKeyStore.get());
+      if(request !== metasRequest.current) return;
+      if(response&&response.success){
+        setMetasData(response);
+        setMetasStatus({ state:"success", message:"Ranking atualizado." });
+      } else setMetasStatus({ state:"error", message:"Não foi possível carregar o ranking. Confira o acesso e tente novamente." });
+    } catch(e){
+      if(request === metasRequest.current) setMetasStatus({ state:"error", message:"Falha de rede ao atualizar o ranking. Tente novamente." });
+    }
+  }, []);
+  useEffect(()=>{ if(tab==="metas") carregarMetas(); }, [tab, carregarMetas]);
 
   // ── Serviços ──
-  const [novo, setNovo] = useState({nome:"",preco:"",duracao:""});
-  const addServico = () => {
-    if(!novo.nome.trim()){ toast("Informe o nome do serviço", A.amber, "warning"); return; }
-    const id = Math.max(0,...cfg.servicos.map(s=>s.id))+1;
-    configStore.set(c=>({...c, servicos:[...c.servicos,{
-      id, nome:novo.nome.trim(), preco:Number(novo.preco)||0, duracao:Number(novo.duracao)||30, ativo:true,
-    }]}));
-    setNovo({nome:"",preco:"",duracao:""});
-    toast(`Serviço "${novo.nome.trim()}" adicionado`, A.green, "check");
+  const services = Array.isArray(cfg.servicos) ? cfg.servicos : [];
+  const [serviceDialogOpen, setServiceDialogOpen] = useState(false);
+  const [serviceForm, setServiceForm] = useState({ id:null, nome:"", preco:"", duracao:"", ativo:true });
+  const [serviceFormError, setServiceFormError] = useState("");
+  const [serviceToDelete, setServiceToDelete] = useState(null);
+  const openServiceDialog = service => {
+    setServiceForm(service
+      ? { id:service.id, nome:service.nome || "", preco:String(service.preco ?? ""), duracao:String(service.duracao ?? ""), ativo:service.ativo !== false }
+      : { id:null, nome:"", preco:"", duracao:"", ativo:true });
+    setServiceFormError("");
+    setServiceDialogOpen(true);
   };
-  const updServico = (id,patch)=>configStore.set(c=>({...c,servicos:c.servicos.map(s=>s.id===id?{...s,...patch}:s)}));
-  const delServico = (id)=>{ configStore.set(c=>({...c,servicos:c.servicos.filter(s=>s.id!==id)})); toast("Serviço removido", A.textSec, "check"); };
+  const saveService = event => {
+    event.preventDefault();
+    if(!serviceForm.nome.trim()){ setServiceFormError("Informe o nome do serviço."); return; }
+    configStore.set(current => {
+      const list = Array.isArray(current.servicos) ? current.servicos : [];
+      if(serviceForm.id !== null) {
+        return { ...current, servicos:list.map(service => service.id === serviceForm.id
+          ? { ...service, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||0, ativo:serviceForm.ativo }
+          : service) };
+      }
+      const id = Math.max(0, ...list.map(service => Number(service.id)||0)) + 1;
+      return { ...current, servicos:[...list, {
+        id, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||30, ativo:serviceForm.ativo,
+      }] };
+    });
+    setServiceDialogOpen(false);
+    toast(serviceForm.id === null ? "Serviço adicionado localmente" : "Serviço atualizado localmente", A.green, "check");
+  };
+  const excluirServico = () => {
+    if(!serviceToDelete) return;
+    configStore.set(current => ({ ...current, servicos:(current.servicos||[]).filter(service => service.id !== serviceToDelete.id) }));
+    setServiceToDelete(null);
+    toast("Serviço removido localmente", A.textSec, "check");
+  };
 
   // ── Barbeiros ──
   const [novoBarbeiro, setNovoBarbeiro] = useState("");
@@ -4714,80 +5119,114 @@ const ConfigPage = () => {
   };
 
   return (
-    <div style={{display:"flex",flexDirection:"column",gap:S.lg}}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+    <div className="aq-config-page">
+      <header className="aq-config-header">
         <div>
-          <div style={{color:A.textPri,fontSize:22,fontWeight:700,letterSpacing:"-0.02em"}}>Configurações</div>
-          <div style={{color:A.textSec,fontSize:12,marginTop:4}}>
-            Tudo aqui é persistido localmente e usado em toda a operação · {cfg.servicos.filter(s=>s.ativo).length} serviços ativos
-          </div>
+          <h1>Configurações</h1>
+          <p>{services.filter(service => service.ativo !== false).length} serviços ativos</p>
         </div>
-        <Badge color={A.green} dot>Salvo automaticamente</Badge>
+        {ENV.hasBackend && <Btn onClick={salvarConfigGAS} disabled={configSaveStatus.state === "pending"}>
+          <Ico n="check" size={12} color="#fff"/>{configSaveStatus.state === "pending" ? "Enviando…" : "Salvar no servidor"}
+        </Btn>}
+      </header>
+
+      <div className="aq-config-persistence" data-state={
+        !ENV.hasBackend ? "local"
+          : configSaveStatus.state === "pending" || configLoadStatus.state === "loading" ? "pending"
+            : configSaveStatus.state === "error" || configLoadStatus.state === "error" ? "error"
+              : configDirty ? "dirty" : serverSavedSignature !== null || configSaveStatus.state === "success" ? "success" : "local"
+      } role={configSaveStatus.state === "error" || configLoadStatus.state === "error" ? "alert" : "status"}>
+        <span className="aq-config-persistence-copy">
+          {!ENV.hasBackend
+            ? "Modo local: alterações salvas neste navegador."
+            : configSaveStatus.state === "pending" ? configSaveStatus.message
+              : configSaveStatus.state === "error" ? configSaveStatus.message + " A versão local foi mantida."
+                : configDirty ? "Há alterações locais ainda não enviadas ao servidor."
+                  : configSaveStatus.state === "success" ? configSaveStatus.message
+                    : configLoadStatus.state === "loading" || configLoadStatus.state === "error" ? configLoadStatus.message
+                      : serverSavedSignature !== null ? (configLoadStatus.message || "Configuração carregada do servidor.")
+                        : "O servidor ainda não confirmou esta configuração. Os dados locais foram preservados."}
+        </span>
+        <div className="aq-config-inline-actions">
+          {ENV.hasBackend && configLoadStatus.state === "error" && <Btn variant="secondary" size="sm" onClick={loadConfig}>Tentar carregar novamente</Btn>}
+          {ENV.hasBackend && configSaveStatus.state === "error" && <Btn variant="secondary" size="sm" onClick={salvarConfigGAS}>Tentar salvar novamente</Btn>}
+        </div>
       </div>
 
-      <div style={{display:"flex",gap:4,borderBottom:`1px solid ${A.border}`}}>
-        {tabs.map(t=>(
-          <div key={t.id} onClick={()=>setTab(t.id)} style={{
-            padding:"8px 16px",cursor:"pointer",fontSize:11,fontWeight:tab===t.id?700:400,
-            color:tab===t.id?A.textPri:A.textSec,
-            borderBottom:`2px solid ${tab===t.id?A.cyan:"transparent"}`,transition:`all ${M.micro}`,
-          }}>{t.label}</div>
-        ))}
-      </div>
+      <div className="aq-config-layout">
+        <label className="aq-config-mobile-picker">
+          <span>Seção de configurações</span>
+          <select className="aq-config-select" aria-label="Seção de configurações" value={tab} onChange={event => setTab(event.target.value)}>
+            {groups.map(group => <optgroup label={group.label} key={group.label}>
+              {group.items.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
+            </optgroup>)}
+          </select>
+        </label>
+        <nav className="aq-config-nav" aria-label="Seções de configurações">
+          {groups.map(group => <section className="aq-config-nav-group" key={group.label}>
+            <h2>{group.label}</h2>
+            <ul>{group.items.map(item => <li key={item.id}>
+              <button type="button" className="aq-config-nav-item" aria-current={tab === item.id ? "page" : undefined}
+                onClick={() => setTab(item.id)}>{item.label}</button>
+            </li>)}</ul>
+          </section>)}
+        </nav>
+        <section className="aq-config-content-pane" aria-labelledby="aq-config-active-title">
+          <h2 id="aq-config-active-title" className="aq-config-visually-hidden" aria-live="polite">{activeTab.label}</h2>
 
       {/* SERVIÇOS */}
       {tab==="servicos"&&(
-        <div style={{display:"flex",flexDirection:"column",gap:S.md,animation:`fadeUp ${M.base}`}}>
-          <Card>
-            <SectionHead title="Novo serviço" sub="Adicione os serviços que sua barbearia oferece"/>
-            <div style={{display:"flex",gap:S.sm,alignItems:"flex-end"}}>
-              <div style={{flex:2}}><Field label="Nome"><TextInput value={novo.nome} onChange={v=>setNovo({...novo,nome:v})} placeholder="Ex.: Pézinho"/></Field></div>
-              <div style={{flex:1}}><Field label="Preço (R$)"><TextInput type="number" value={novo.preco} onChange={v=>setNovo({...novo,preco:v})} placeholder="40"/></Field></div>
-              <div style={{flex:1}}><Field label="Duração (min)"><TextInput type="number" value={novo.duracao} onChange={v=>setNovo({...novo,duracao:v})} placeholder="30"/></Field></div>
-              <Btn onClick={addServico}><Ico n="plus" size={12} color="#fff"/>Adicionar</Btn>
-            </div>
-          </Card>
-          <Card pad={false}>
-            <div style={{padding:`${S.sm}px ${S.xl}px`,borderBottom:`1px solid ${A.border}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-              <div style={{color:A.textPri,fontWeight:700,fontSize:13}}>Serviços cadastrados <span style={{color:A.textMuted,fontWeight:400}}>· {cfg.servicos.length}</span></div>
-              <Btn variant="secondary" size="sm" onClick={()=>{
-                exportCSV("aquino_servicos.csv",["Nome","Preço (R$)","Duração (min)","Ativo"],
-                  cfg.servicos.map(s=>[s.nome,s.preco,s.duracao,s.ativo?"Sim":"Não"]));
-                toast("Serviços exportados (CSV)", A.green, "check");
-              }}>Exportar CSV</Btn>
-            </div>
-            <div style={{padding:`${S.xs}px ${S.md}px`}}>
-              {cfg.servicos.map((s)=>(
-                <div key={s.id} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 8px",borderBottom:`1px solid ${A.border}`,opacity:s.ativo?1:0.5}}>
-                  <div style={{width:30,height:30,borderRadius:R.md,background:`${A.cyan}14`,border:`1px solid ${A.cyan}26`,display:"flex",alignItems:"center",justifyContent:"center"}}>
-                    <Ico n="cut" size={13} color={A.cyan}/>
+        <div className="aq-config-panel">
+          <ShadcnCard className="aq-config-card">
+            <ShadcnCardHeader>
+              <div className="aq-config-card-heading">
+                <ShadcnCardTitle>Catálogo de serviços</ShadcnCardTitle>
+                <ShadcnCardDescription>Edite nome, preço, duração e status no mesmo formulário.</ShadcnCardDescription>
+              </div>
+              <ShadcnCardAction>
+                <Btn onClick={() => openServiceDialog(null)}><Ico n="plus" size={12} color="#fff"/>Novo serviço</Btn>
+              </ShadcnCardAction>
+            </ShadcnCardHeader>
+          </ShadcnCard>
+          <ShadcnCard className="aq-config-card">
+            <ShadcnCardHeader>
+              <div className="aq-config-card-heading">
+                <ShadcnCardTitle>Serviços cadastrados</ShadcnCardTitle>
+                <ShadcnCardDescription>{services.length} serviço(s) · {services.filter(service => service.ativo !== false).length} ativo(s)</ShadcnCardDescription>
+              </div>
+              <ShadcnCardAction>
+                <Btn variant="secondary" size="sm" onClick={() => {
+                  exportCSV("aquino_servicos.csv", ["Nome","Preço (R$)","Duração (min)","Ativo"],
+                    services.map(service => [service.nome, service.preco, service.duracao, service.ativo !== false ? "Sim" : "Não"]));
+                  toast("Serviços exportados (CSV)", A.green, "check");
+                }}>Exportar CSV</Btn>
+              </ShadcnCardAction>
+            </ShadcnCardHeader>
+            <ShadcnCardContent className="aq-config-card-content aq-config-service-list">
+              {services.length === 0 && <p className="aq-config-empty">Nenhum serviço cadastrado. Crie um serviço para exibi-lo no portal.</p>}
+              {services.map(service => (
+                <article className="aq-config-service-row" key={service.id}>
+                  <div className="aq-config-service-name"><span>Serviço</span><strong>{service.nome || "Sem nome"}</strong></div>
+                  <div className="aq-config-service-value"><span>Preço</span><strong>{Number(service.preco || 0).toLocaleString("pt-BR", { style:"currency", currency:"BRL" })}</strong></div>
+                  <div className="aq-config-service-value"><span>Duração</span><strong>{Number(service.duracao) || 0} min</strong></div>
+                  <div className="aq-config-service-value"><span>Status</span><strong className="aq-config-status" data-active={service.ativo !== false ? "true" : "false"}>{service.ativo !== false ? "Ativo" : "Inativo"}</strong></div>
+                  <div className="aq-config-row-actions">
+                    <Btn variant="secondary" size="sm" onClick={() => openServiceDialog(service)}>Editar</Btn>
+                    <Btn variant="danger" size="sm" onClick={() => setServiceToDelete({ id:service.id, nome:service.nome || "este serviço" })}>Excluir</Btn>
                   </div>
-                  <div style={{flex:2,minWidth:0}}>
-                    <TextInput value={s.nome} onChange={v=>updServico(s.id,{nome:v})} style={{padding:"5px 9px",fontSize:11.5}}/>
-                  </div>
-                  <div style={{flex:1,display:"flex",alignItems:"center",gap:5}}>
-                    <span style={{color:A.textMuted,fontSize:10}}>R$</span>
-                    <TextInput type="number" value={s.preco} onChange={v=>updServico(s.id,{preco:Number(v)||0})} style={{padding:"5px 9px",fontSize:11.5}}/>
-                  </div>
-                  <div style={{flex:1,display:"flex",alignItems:"center",gap:5}}>
-                    <TextInput type="number" value={s.duracao} onChange={v=>updServico(s.id,{duracao:Number(v)||0})} style={{padding:"5px 9px",fontSize:11.5}}/>
-                    <span style={{color:A.textMuted,fontSize:10}}>min</span>
-                  </div>
-                  <Btn variant={s.ativo?"secondary":"amber"} size="sm" onClick={()=>updServico(s.id,{ativo:!s.ativo})}>{s.ativo?"Ativo":"Inativo"}</Btn>
-                  <Btn variant="danger" size="sm" onClick={()=>delServico(s.id)}><Ico n="close" size={11} color={A.red}/></Btn>
-                </div>
+                </article>
               ))}
-            </div>
-          </Card>
+            </ShadcnCardContent>
+          </ShadcnCard>
         </div>
       )}
 
       {/* BARBEIROS */}
       {tab==="barbeiros"&&(
-        <div style={{display:"flex",flexDirection:"column",gap:S.md,animation:`fadeUp ${M.base}`}}>
+        <div className="aq-config-panel" style={{animation:`fadeUp ${M.base}`}}>
           <Card>
             <SectionHead title="Adicionar barbeiro" sub="Cadastre os profissionais que atendem. O cliente escolhe o barbeiro ao agendar online."/>
-            <div style={{display:"flex",gap:S.sm,alignItems:"flex-end"}}>
+            <div className="aq-config-form-row">
               <div style={{flex:1}}><Field label="Nome do barbeiro"><TextInput value={novoBarbeiro} onChange={setNovoBarbeiro} placeholder="Ex.: João Silva"/></Field></div>
               <Btn onClick={addBarbeiro}><Ico n="plus" size={12} color="#fff"/>Adicionar</Btn>
             </div>
@@ -4803,11 +5242,11 @@ const ConfigPage = () => {
                 </div>
               )}
               {barbeiros.map((b)=>(
-                <div key={b.id} style={{display:"flex",alignItems:"center",gap:S.md,padding:`${S.md}px ${S.sm}px`,borderBottom:`1px solid ${A.border}`}}>
+                <div className="aq-config-barber-row" key={b.id}>
                   <Avatar nome={b.nome} size={36}/>
                   <div style={{flex:1,minWidth:0}}>
                     {editId===b.id?(
-                      <div style={{display:"flex",gap:S.sm,alignItems:"center"}}>
+                      <div className="aq-config-edit-row">
                         <div style={{flex:1,maxWidth:280}}>
                           <TextInput value={editNome} onChange={setEditNome} placeholder="Nome do barbeiro"/>
                         </div>
@@ -4822,19 +5261,21 @@ const ConfigPage = () => {
                     )}
                   </div>
                   {editId!==b.id&&(
-                    <div style={{display:"flex",gap:S.xs,alignItems:"center"}}>
-                      <div style={{display:"flex",alignItems:"center",gap:3}} title="Comissão deste barbeiro (vazio = usa o % global)">
-                        <input type="number" value={b.comissao ?? ""} onChange={e=>updBarbeiro(b.id,{comissao:e.target.value===""?undefined:(Number(e.target.value)||0)})} placeholder="%" style={{width:46,background:A.bg1,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"4px 6px",color:A.textPri,fontSize:11,fontFamily:SHARED.fontMono,outline:"none",textAlign:"center"}}/>
-                        <span style={{color:A.textMuted,fontSize:10}}>% com.</span>
+                    <div className="aq-config-barber-tools">
+                      <label className="aq-config-commission">
+                        <span>Comissão (%)</span>
+                        <input type="number" aria-label={"Comissão de " + b.nome + " (%)"} value={b.comissao ?? ""}
+                          onChange={e=>updBarbeiro(b.id,{comissao:e.target.value===""?undefined:(Number(e.target.value)||0)})} placeholder="%"/>
+                      </label>
+                      <label className="aq-config-barber-active">
+                        <input type="checkbox" checked={b.ativo!==false} aria-label={"Disponível para agendamento: " + b.nome}
+                          onChange={e=>updBarbeiro(b.id,{ativo:e.target.checked})}/>
+                        <span>{b.ativo!==false?"Ativo":"Inativo"}</span>
+                      </label>
+                      <div className="aq-config-row-actions">
+                        <Btn size="sm" variant="secondary" onClick={()=>{setEditId(b.id);setEditNome(b.nome);}}>Editar</Btn>
+                        <Btn size="sm" variant="danger" onClick={()=>delBarbeiro(b.id)}>Excluir</Btn>
                       </div>
-                      <div onClick={()=>updBarbeiro(b.id,{ativo:b.ativo===false})} title={b.ativo!==false?"Desativar":"Ativar"} style={{
-                        cursor:"pointer",width:38,height:22,borderRadius:R.pill,position:"relative",
-                        background:b.ativo!==false?A.green:A.border,transition:`all ${M.base}`,flexShrink:0,
-                      }}>
-                        <div style={{position:"absolute",top:2,left:b.ativo!==false?18:2,width:18,height:18,borderRadius:"50%",background:"#fff",transition:`all ${M.base}`}}/>
-                      </div>
-                      <Btn size="sm" variant="secondary" onClick={()=>{setEditId(b.id);setEditNome(b.nome);}}>Editar</Btn>
-                      <Btn size="sm" variant="danger" onClick={()=>delBarbeiro(b.id)}>Excluir</Btn>
                     </div>
                   )}
                 </div>
@@ -4848,30 +5289,43 @@ const ConfigPage = () => {
       {tab==="bloqueios"&&(
         <Card style={{animation:`fadeUp ${M.base}`}}>
           <SectionHead title="Bloqueios de horário" sub="Folgas, feriados e reuniões — o cliente não consegue agendar nesses períodos"/>
-          {!ENV.hasBackend && <div style={{color:A.amber,fontSize:11,marginBottom:8}}>Conecte o backend (VITE_GAS_URL) para salvar bloqueios.</div>}
-          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr 1fr",gap:S.sm,alignItems:"end"}}>
+          {!ENV.hasBackend && <div className="aq-config-feedback" data-state="info">A lista e as alterações de bloqueios exigem o backend conectado.</div>}
+          <div className="aq-config-block-form">
             <Field label="De (data)"><TextInput type="date" value={blForm.dataIni} onChange={v=>setBlForm(f=>({...f,dataIni:v}))}/></Field>
             <Field label="Até (data)"><TextInput type="date" value={blForm.dataFim} onChange={v=>setBlForm(f=>({...f,dataFim:v}))}/></Field>
             <Field label="Hora início (opcional)"><TextInput type="time" value={blForm.horaIni} onChange={v=>setBlForm(f=>({...f,horaIni:v}))}/></Field>
             <Field label="Hora fim (opcional)"><TextInput type="time" value={blForm.horaFim} onChange={v=>setBlForm(f=>({...f,horaFim:v}))}/></Field>
             <Field label="Tipo">
-              <select value={blForm.tipo} onChange={e=>setBlForm(f=>({...f,tipo:e.target.value}))} style={{background:A.bg1,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"8px 11px",color:A.textPri,fontSize:12,fontFamily:SHARED.fontAdmin,outline:"none",width:"100%"}}>
+              <select className="aq-config-input" value={blForm.tipo} onChange={e=>setBlForm(f=>({...f,tipo:e.target.value}))}>
                 <option value="folga">Folga</option><option value="feriado">Feriado</option><option value="reuniao">Reunião</option><option value="reservado">Reservado</option>
               </select>
             </Field>
-            <div style={{gridColumn:"2 / 4"}}><Field label="Motivo (opcional)"><TextInput value={blForm.motivo} onChange={v=>setBlForm(f=>({...f,motivo:v}))} placeholder="Ex.: Feriado municipal"/></Field></div>
-            <Btn onClick={criarBloqueio} disabled={!ENV.hasBackend}>Bloquear</Btn>
+            <div className="aq-config-block-reason"><Field label="Motivo (opcional)"><TextInput value={blForm.motivo} onChange={v=>setBlForm(f=>({...f,motivo:v}))} placeholder="Ex.: Feriado municipal"/></Field></div>
+            <div className="aq-config-form-action"><Btn onClick={criarBloqueio} disabled={!ENV.hasBackend || bloqueioBusy}>{bloqueioBusy && bloqueioAcaoStatus.type==="create" ? "Salvando…" : "Bloquear"}</Btn></div>
           </div>
-          <div style={{marginTop:S.md}}>
-            {bloqueios.length===0 && <div style={{color:A.textMuted,fontSize:11,padding:"12px 0",textAlign:"center"}}>Nenhum bloqueio. (Sem hora = dia inteiro.)</div>}
-            {bloqueios.map((bk,i)=>(
-              <div key={bk.id} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 4px",borderBottom:i<bloqueios.length-1?`1px solid ${A.border}`:"none"}}>
+          {bloqueioAcaoStatus.message && <div className="aq-config-feedback" data-state={bloqueioAcaoStatus.state} role={bloqueioAcaoStatus.state==="error"?"alert":"status"}>
+            <span>{bloqueioAcaoStatus.message}</span>
+            {bloqueioAcaoStatus.state==="error" && <Btn variant="secondary" size="sm" onClick={()=>bloqueioAcaoStatus.type==="remove"?removerBloqueio(bloqueioAcaoStatus.id,true):criarBloqueio()}>Tentar novamente</Btn>}
+          </div>}
+          <div className="aq-config-block-list">
+            <div className="aq-config-list-heading">
+              <h3>Bloqueios cadastrados</h3>
+              {ENV.hasBackend && <Btn variant="secondary" size="sm" onClick={carregarBloqueios} disabled={bloqueiosStatus.state==="loading"}>Atualizar lista</Btn>}
+            </div>
+            {bloqueiosStatus.state==="loading" && <div className="aq-config-feedback" role="status">{bloqueiosStatus.message}</div>}
+            {bloqueiosStatus.state==="error" && <div className="aq-config-feedback" data-state="error" role="alert">
+              <span>{bloqueiosStatus.message}</span><Btn variant="secondary" size="sm" onClick={carregarBloqueios}>Tentar carregar novamente</Btn>
+            </div>}
+            {bloqueiosStatus.state==="demo" && <div className="aq-config-empty">{bloqueiosStatus.message}</div>}
+            {bloqueiosStatus.state==="success" && bloqueios.length===0 && <div className="aq-config-empty">Nenhum bloqueio cadastrado. Sem hora, o bloqueio vale para o dia inteiro.</div>}
+            {bloqueiosStatus.state==="success" && bloqueios.map((bk,i)=>(
+              <div className="aq-config-block-row" key={bk.id}>
                 <Badge color={A.amber} dot>{bk.tipo}</Badge>
-                <div style={{flex:1}}>
+                <div className="aq-config-block-copy">
                   <div style={{color:A.textPri,fontSize:12,fontWeight:600}}>{String(bk.dataIni).split("-").reverse().join("/")}{bk.dataFim&&bk.dataFim!==bk.dataIni?` → ${String(bk.dataFim).split("-").reverse().join("/")}`:""}{bk.horaIni&&bk.horaFim?` · ${bk.horaIni}–${bk.horaFim}`:" · dia inteiro"}</div>
                   {bk.motivo&&<div style={{color:A.textMuted,fontSize:10}}>{bk.motivo}</div>}
                 </div>
-                <Btn variant="danger" size="sm" onClick={()=>removerBloqueio(bk.id)}>Remover</Btn>
+                <Btn variant="danger" size="sm" onClick={()=>removerBloqueio(bk.id)} disabled={bloqueioBusy}>{bloqueioBusy&&bloqueioAcaoStatus.id===bk.id?"Removendo…":"Remover"}</Btn>
               </div>
             ))}
           </div>
@@ -4882,23 +5336,27 @@ const ConfigPage = () => {
       {tab==="horarios"&&(
         <Card style={{animation:`fadeUp ${M.base}`}}>
           <SectionHead title="Horários de funcionamento" sub="Defina quando a barbearia atende em cada dia"/>
-          <div style={{display:"flex",flexDirection:"column",gap:2}}>
+          <div className="aq-config-hours-list">
             {cfg.horarios.map((h,i)=>(
-              <div key={h.dia} style={{display:"flex",alignItems:"center",gap:12,padding:"9px 0",borderBottom:i<cfg.horarios.length-1?`1px solid ${A.border}`:"none"}}>
-                <div style={{width:90,color:A.textPri,fontSize:12,fontWeight:600}}>{h.dia}</div>
+              <div className="aq-config-hours-row" key={h.dia} data-closed={h.fechado?"true":"false"}>
+                <div className="aq-config-day">{h.dia}</div>
                 <Btn variant={h.fechado?"danger":"secondary"} size="sm"
                   onClick={()=>configStore.set(c=>({...c,horarios:c.horarios.map(x=>x.dia===h.dia?{...x,fechado:!x.fechado}:x)}))}>
                   {h.fechado?"Fechado":"Aberto"}
                 </Btn>
                 {!h.fechado&&(
-                  <div style={{display:"flex",alignItems:"center",gap:8,flex:1}}>
+                  <div className="aq-config-time-range">
+                    <label className="aq-config-time-field"><span>Abre</span>
                     <input type="time" value={h.abre==="—"?"09:00":h.abre}
                       onChange={e=>configStore.set(c=>({...c,horarios:c.horarios.map(x=>x.dia===h.dia?{...x,abre:e.target.value}:x)}))}
-                      style={{background:A.bg1,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"6px 9px",color:A.textPri,fontSize:11,fontFamily:SHARED.fontMono,outline:"none",colorScheme:"dark"}}/>
-                    <span style={{color:A.textMuted,fontSize:11}}>até</span>
+                      className="aq-config-time-input" aria-label={h.dia + " abre"}/>
+                    </label>
+                    <span className="aq-config-time-separator">até</span>
+                    <label className="aq-config-time-field"><span>Fecha</span>
                     <input type="time" value={h.fecha==="—"?"19:00":h.fecha}
                       onChange={e=>configStore.set(c=>({...c,horarios:c.horarios.map(x=>x.dia===h.dia?{...x,fecha:e.target.value}:x)}))}
-                      style={{background:A.bg1,border:`1px solid ${A.border}`,borderRadius:R.md,padding:"6px 9px",color:A.textPri,fontSize:11,fontFamily:SHARED.fontMono,outline:"none",colorScheme:"dark"}}/>
+                      className="aq-config-time-input" aria-label={h.dia + " fecha"}/>
+                    </label>
                   </div>
                 )}
               </div>
@@ -4911,7 +5369,7 @@ const ConfigPage = () => {
       {tab==="operacao"&&(
         <Card style={{animation:`fadeUp ${M.base}`}}>
           <SectionHead title="Regras de operação" sub="Como a agenda e os sinais se comportam"/>
-          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:S.lg}}>
+          <div className="aq-config-operation-grid">
             <Field label="Intervalo mínimo entre horários (min)">
               <TextInput type="number" value={cfg.operacao.slotMin} onChange={v=>configStore.set(c=>({...c,operacao:{...c.operacao,slotMin:Number(v)||0}}))}/>
             </Field>
@@ -4956,18 +5414,18 @@ const ConfigPage = () => {
         return (
         <Card style={{animation:`fadeUp ${M.base}`}}>
           <SectionHead title="Metas de vendas da equipe" sub="Estimula venda: meta mensal, níveis e ranking. Cada barbeiro ganha um link próprio."/>
-          <label style={{display:"flex",alignItems:"center",gap:10,cursor:"pointer",padding:"4px 0 12px"}}>
+          <label className="aq-config-checkbox">
             <input type="checkbox" checked={m.ativo!==false} onChange={e=>setM({ativo:e.target.checked})} style={{width:18,height:18,accentColor:A.cyan}}/>
-            <b style={{fontSize:13}}>Programa de metas ativo</b>
+            <span><strong>Programa de metas ativo</strong></span>
           </label>
-          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:S.md}}>
+          <div className="aq-config-goal-grid">
             <Field label="Meta da loja no mês (R$)"><TextInput type="number" value={m.metaLojaMes??0} onChange={v=>setM({metaLojaMes:Number(v)||0})}/></Field>
             <Field label="Meta padrão por barbeiro (R$)"><TextInput type="number" value={m.metaBarbeiroMes??0} onChange={v=>setM({metaBarbeiroMes:Number(v)||0})}/></Field>
           </div>
           <div style={{marginTop:S.lg}}>
             <div style={{fontSize:11,letterSpacing:"0.06em",textTransform:"uppercase",color:A.textMuted,marginBottom:8}}>Níveis (% da meta) e prêmios</div>
             {niveis.map((n,i)=>(
-              <div key={i} style={{display:"flex",alignItems:"flex-end",gap:10,marginBottom:8}}>
+              <div key={i} className="aq-config-goal-level">
                 <div style={{width:90}}><Field label="Nível"><TextInput value={n.nome} onChange={v=>setNivel(i,{nome:v})}/></Field></div>
                 <div style={{width:100}}><Field label="% da meta"><TextInput type="number" value={n.pct} onChange={v=>setNivel(i,{pct:Number(v)||0})}/></Field></div>
                 <div style={{flex:1}}><Field label="Prêmio (opcional)"><TextInput value={(m.premios||{})[n.nome]||""} onChange={v=>setPremio(n.nome,v)} placeholder="ex.: folga, bônus…"/></Field></div>
@@ -4978,37 +5436,43 @@ const ConfigPage = () => {
             <div style={{fontSize:11,letterSpacing:"0.06em",textTransform:"uppercase",color:A.textMuted,marginBottom:8}}>Meta e link público por barbeiro</div>
             {ativos.length===0 && <div style={{fontSize:12,color:A.textSec}}>Cadastre barbeiros na aba “Barbeiros”.</div>}
             {ativos.map(b=>{ const r=rankDe(b.id); const link=r&&r.token?`${origin}/barbeiro?b=${r.token}`:null; return (
-              <div key={b.id} style={{border:`1px solid ${A.border}`,borderRadius:R.md,padding:"10px 12px",marginBottom:8}}>
-                <div style={{display:"flex",alignItems:"flex-end",gap:10}}>
+              <div key={b.id} className="aq-config-goal-barber">
+                <div className="aq-config-goal-main">
                   <div style={{flex:1,fontWeight:700,fontSize:13}}>{b.nome}</div>
                   <div style={{width:150}}><Field label="Meta do mês (R$)"><TextInput type="number" value={b.metaMes??""} onChange={v=>setBarbMeta(b.id,v)} placeholder={String(m.metaBarbeiroMes||0)}/></Field></div>
                 </div>
                 {r && <div style={{fontSize:11,color:A.textSec,marginTop:6}}>Este mês: R$ {r.faturado} de R$ {r.meta||"—"} · {r.pct}% {r.nivel&&<b style={{color:corNivel(r.nivel)}}>· {r.nivel}</b>} · {r.atendimentos} atend.</div>}
-                {link ? <div style={{display:"flex",alignItems:"center",gap:8,marginTop:6}}>
-                  <input readOnly value={link} onFocus={e=>e.target.select()} style={{flex:1,fontSize:11,padding:"6px 8px",borderRadius:R.sm,border:`1px solid ${A.border}`,background:A.bg2,color:A.textSec}}/>
+                {link ? <div className="aq-config-copy-link">
+                  <input className="aq-config-input" aria-label={"Link público de " + b.nome} readOnly value={link} onFocus={e=>e.target.select()}/>
                   <Btn variant="secondary" size="sm" onClick={()=>{ try{navigator.clipboard.writeText(link); toast("Link copiado ✓",A.green,"check");}catch(e){toast("Selecione e copie o link",A.textSec,"copy");} }}>Copiar</Btn>
                 </div> : <div style={{fontSize:10.5,color:A.textMuted,marginTop:6}}>Salve e clique em Atualizar para gerar o link público.</div>}
               </div>
             ); })}
           </div>
-          {metasData && metasData.barbeiros && metasData.barbeiros.length>0 && (
-            <div style={{marginTop:S.lg}}>
+          {!ENV.hasBackend && <div className="aq-config-feedback" data-state="info">{metasStatus.message || "O ranking exige o backend conectado."}</div>}
+          {ENV.hasBackend && metasStatus.state==="loading" && <div className="aq-config-feedback" role="status">{metasStatus.message}</div>}
+          {ENV.hasBackend && metasStatus.state==="error" && <div className="aq-config-feedback" data-state="error" role="alert">
+            <span>{metasStatus.message}</span><Btn variant="secondary" size="sm" onClick={carregarMetas}>Tentar carregar novamente</Btn>
+          </div>}
+          {metasStatus.state==="success" && metasData && (!metasData.barbeiros || metasData.barbeiros.length===0) && <div className="aq-config-empty">Ainda não há vendas neste mês para montar o ranking.</div>}
+          {metasStatus.state==="success" && metasData && metasData.barbeiros && metasData.barbeiros.length>0 && (
+            <div className="aq-config-ranking">
               <div style={{fontSize:11,letterSpacing:"0.06em",textTransform:"uppercase",color:A.textMuted,marginBottom:8}}>Ranking do mês ({metasData.mes})</div>
               {metasData.loja && metasData.loja.meta>0 && <div style={{fontSize:12,color:A.textSec,marginBottom:8}}>Loja: R$ {metasData.loja.faturado} de R$ {metasData.loja.meta} ({metasData.loja.pct}%)</div>}
               {metasData.barbeiros.map(x=>(
-                <div key={x.id} style={{marginBottom:8}}>
+                <div key={x.id} className="aq-config-ranking-row">
                   <div style={{display:"flex",justifyContent:"space-between",fontSize:12,marginBottom:3}}>
                     <span><b>#{x.posicao}</b> {x.barbeiro} {x.nivel&&<b style={{color:corNivel(x.nivel)}}>· {x.nivel}</b>}</span>
                     <span style={{color:A.textSec}}>R$ {x.faturado}{x.meta?` / ${x.meta}`:""} · {x.pct}%</span>
                   </div>
-                  <div style={{height:6,background:A.border,borderRadius:99}}><div style={{height:6,width:`${Math.min(100,x.pct)}%`,background:A.cyan,borderRadius:99}}/></div>
+                  <div className="aq-config-progress" aria-label={x.pct + "% da meta"}><div style={{height:6,width:`${Math.min(100,x.pct)}%`,background:A.cyan,borderRadius:99}}/></div>
                 </div>
               ))}
             </div>
           )}
           <div style={{marginTop:S.md,display:"flex",gap:8,justifyContent:"flex-end"}}>
-            <Btn variant="secondary" size="sm" onClick={carregarMetas}>Atualizar</Btn>
-            <Btn size="sm" onClick={async()=>{ await salvarConfigGAS(); carregarMetas(); }}><Ico n="check" size={11} color="#fff"/>Salvar</Btn>
+            <Btn variant="secondary" size="sm" onClick={carregarMetas} disabled={!ENV.hasBackend || metasStatus.state==="loading"}>{metasStatus.state==="loading"?"Atualizando…":"Atualizar"}</Btn>
+            {ENV.hasBackend && <Btn size="sm" onClick={salvarConfigGAS} disabled={configSaveStatus.state==="pending"}><Ico n="check" size={11} color="#fff"/>Salvar no servidor</Btn>}
           </div>
         </Card>
         );
@@ -5024,9 +5488,9 @@ const ConfigPage = () => {
         const delRow = (i)=>setD({ escada: escada.filter((_,j)=>j!==i) });
         const pctFor = (qtd)=>{ const e=[...escada].sort((a,b)=>(Number(a.qtd)||0)-(Number(b.qtd)||0)); let p=0; e.forEach(r=>{ if(qtd>=(Number(r.qtd)||0)) p=Number(r.pct)||0; }); const teto=Number(d.teto); if(!isNaN(teto)&&teto>0) p=Math.min(p,teto); return Math.max(0,p); };
         const chk = (val,on,label,hint)=>(
-          <label style={{display:"flex",alignItems:"flex-start",gap:10,cursor:"pointer",padding:"8px 0"}}>
-            <input type="checkbox" checked={!!val} onChange={e=>on(e.target.checked)} style={{width:18,height:18,marginTop:2,accentColor:A.cyan}}/>
-            <span><b style={{fontSize:13}}>{label}</b><span style={{display:"block",fontSize:10.5,color:A.textSec}}>{hint}</span></span>
+          <label className="aq-config-checkbox">
+            <input type="checkbox" checked={!!val} onChange={e=>on(e.target.checked)}/>
+            <span><strong>{label}</strong><small>{hint}</small></span>
           </label>
         );
         return (
@@ -5035,25 +5499,25 @@ const ConfigPage = () => {
           {chk(d.ativo!==false, v=>setD({ativo:v}), "Ativar desconto por múltiplos serviços", "Aplica automaticamente quando o cliente escolhe 2 ou mais serviços.")}
           {chk(d.mostrarCliente!==false, v=>setD({mostrarCliente:v}), "Mostrar a economia para o cliente", "Exibe “você economizou R$ X (Y%)” no portal de agendamento.")}
           {chk(d.excluirVariaveis!==false, v=>setD({excluirVariaveis:v}), "Não descontar serviços “a partir de”", "Relaxamento/Hidratação e “sob consulta” são cobrados pelo valor cheio.")}
-          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:S.md,marginTop:S.md}}>
+          <div className="aq-config-form-grid aq-config-form-grid-narrow">
             <Field label="Desconto máximo (%)"><TextInput type="number" value={d.teto??20} onChange={v=>setD({teto:Number(v)||0})}/></Field>
           </div>
           <div style={{marginTop:S.lg}}>
             <div style={{fontSize:11,letterSpacing:"0.06em",textTransform:"uppercase",color:A.textMuted,marginBottom:8}}>Escada de desconto (por nº de serviços)</div>
             {escada.map((r,i)=>(
-              <div key={i} style={{display:"flex",alignItems:"flex-end",gap:10,marginBottom:8}}>
+              <div key={i} className="aq-config-discount-row">
                 <div style={{flex:1}}><Field label="A partir de (serviços)"><TextInput type="number" value={r.qtd} onChange={v=>setRow(i,{qtd:Number(v)||0})}/></Field></div>
                 <div style={{flex:1}}><Field label="Desconto (%)"><TextInput type="number" value={r.pct} onChange={v=>setRow(i,{pct:Number(v)||0})}/></Field></div>
                 <Btn variant="secondary" size="sm" onClick={()=>delRow(i)}><Ico n="trash" size={12} color={A.textSec}/></Btn>
               </div>
             ))}
-            <Btn variant="secondary" size="sm" onClick={addRow}><Ico n="plus" size={11} color={A.textSec}/>Adicionar faixa</Btn>
+            <div className="aq-config-action-row"><Btn variant="secondary" size="sm" onClick={addRow}><Ico n="plus" size={11} color={A.textSec}/>Adicionar faixa</Btn></div>
           </div>
-          <div style={{marginTop:S.md,background:`${A.cyan}0A`,border:`1px solid ${A.cyan}20`,borderRadius:R.md,padding:"10px 12px",color:A.textSec,fontSize:10.5}}>
+          <div className="aq-config-note">
             Prévia: Corte (R$ 40) + Barba (R$ 35) = R$ 75 → com <b style={{color:A.cyan}}>{pctFor(2)}%</b> o cliente paga <b style={{color:A.cyan}}>R$ {(75*(100-pctFor(2))/100).toFixed(2)}</b>.
           </div>
-          <div style={{marginTop:S.md,display:"flex",gap:8,justifyContent:"flex-end"}}>
-            <Btn size="sm" onClick={salvarConfigGAS}><Ico n="check" size={11} color="#fff"/>Salvar</Btn>
+          <div className="aq-config-action-row">
+            {ENV.hasBackend && <Btn size="sm" onClick={salvarConfigGAS} disabled={configSaveStatus.state==="pending"}><Ico n="check" size={11} color="#fff"/>Salvar no servidor</Btn>}
           </div>
         </Card>
         );
@@ -5071,7 +5535,7 @@ const ConfigPage = () => {
           <SectionHead title="Produtos & Estoque" sub="Itens à venda (pomada, shampoo…). A quantidade baixa sozinha ao fechar a comanda."/>
           {prods.length===0 && <div style={{fontSize:12,color:A.textSec,marginBottom:8}}>Nenhum produto ainda — adicione abaixo.</div>}
           {prods.map(p=>(
-            <div key={p.id} style={{display:"flex",alignItems:"flex-end",gap:8,marginBottom:8,opacity:p.ativo!==false?1:0.5}}>
+            <div className="aq-config-product-row" key={p.id} data-active={p.ativo!==false?"true":"false"}>
               <div style={{flex:2}}><Field label="Produto"><TextInput value={p.nome} onChange={v=>upd(p.id,{nome:v})}/></Field></div>
               <div style={{width:90}}><Field label="Preço (R$)"><TextInput type="number" value={p.preco} onChange={v=>upd(p.id,{preco:Number(v)||0})}/></Field></div>
               <div style={{width:90}}><Field label="Estoque"><TextInput type="number" value={p.estoque} onChange={v=>upd(p.id,{estoque:Number(v)||0})}/></Field></div>
@@ -5079,11 +5543,11 @@ const ConfigPage = () => {
               <Btn variant="secondary" size="sm" onClick={()=>del(p.id)}><Ico n="trash" size={12} color={A.textSec}/></Btn>
             </div>
           ))}
-          <Btn variant="secondary" size="sm" onClick={add}><Ico n="plus" size={11} color={A.textSec}/>Adicionar produto</Btn>
-          <div style={{marginTop:S.md,background:`${A.amber}10`,border:`1px solid ${A.amber}30`,borderRadius:R.md,padding:"8px 10px",fontSize:10.5,color:A.textSec}}>
+          <div className="aq-config-action-row"><Btn variant="secondary" size="sm" onClick={add}><Ico n="plus" size={11} color={A.textSec}/>Adicionar produto</Btn></div>
+          <div className="aq-config-note">
             A baixa de estoque acontece quando você fecha a comanda que contém o produto (escolha o produto na comanda, no Caixa).
           </div>
-          <div style={{marginTop:S.md,display:"flex",justifyContent:"flex-end"}}><Btn size="sm" onClick={salvarConfigGAS}><Ico n="check" size={11} color="#fff"/>Salvar</Btn></div>
+          {ENV.hasBackend && <div className="aq-config-action-row"><Btn size="sm" onClick={salvarConfigGAS} disabled={configSaveStatus.state==="pending"}><Ico n="check" size={11} color="#fff"/>Salvar no servidor</Btn></div>}
         </Card>
         );
       })()}
@@ -5092,66 +5556,119 @@ const ConfigPage = () => {
       {tab==="barbearia"&&(
         <Card style={{animation:`fadeUp ${M.base}`}}>
           <SectionHead title="Dados da barbearia" sub="Aparecem no app do cliente e nos relatórios"/>
-          <div style={{display:"flex",gap:S.lg}}>
-            <div style={{flexShrink:0,display:"flex",flexDirection:"column",alignItems:"center",gap:8}}>
-              <div style={{width:80,height:80,borderRadius:R.xl,background:cfg.barbearia.logoUrl?`url(${cfg.barbearia.logoUrl}) center/cover`:`linear-gradient(135deg,${A.blue}CC,${A.cyan}88)`,
-                display:"flex",alignItems:"center",justifyContent:"center",boxShadow:`0 0 16px ${A.blue}30`}}>
+          <div className="aq-config-shop-layout">
+            <div className="aq-config-logo-preview" style={{background:cfg.barbearia.logoUrl?`url(${cfg.barbearia.logoUrl}) center/cover`:`linear-gradient(135deg,${A.blue}CC,${A.cyan}88)`}}>
                 {!cfg.barbearia.logoUrl&&<Ico n="cut" size={28} color="#fff"/>}
-              </div>
-              <span style={{color:A.textMuted,fontSize:9}}>Logo</span>
             </div>
-            <div style={{flex:1,display:"grid",gridTemplateColumns:"1fr 1fr",gap:S.md}}>
+            <div className="aq-config-shop-grid">
               <Field label="Nome"><TextInput value={cfg.barbearia.nome} onChange={v=>configStore.set(c=>({...c,barbearia:{...c.barbearia,nome:v}}))}/></Field>
               <Field label="Cidade / UF"><TextInput value={cfg.barbearia.cidade} onChange={v=>configStore.set(c=>({...c,barbearia:{...c.barbearia,cidade:v}}))}/></Field>
               <Field label="Endereço"><TextInput value={cfg.barbearia.endereco} onChange={v=>configStore.set(c=>({...c,barbearia:{...c.barbearia,endereco:v}}))}/></Field>
               <Field label="Telefone / WhatsApp"><TextInput value={cfg.barbearia.telefone} onChange={v=>configStore.set(c=>({...c,barbearia:{...c.barbearia,telefone:v}}))}/></Field>
-              <div style={{gridColumn:"1 / -1"}}><Field label="URL do logo (https://…)"><TextInput value={cfg.barbearia.logoUrl} onChange={v=>configStore.set(c=>({...c,barbearia:{...c.barbearia,logoUrl:v}}))} placeholder="https://…/logo.png"/></Field></div>
+              <div className="aq-config-span-all"><Field label="URL do logo (https://…)"><TextInput value={cfg.barbearia.logoUrl} onChange={v=>configStore.set(c=>({...c,barbearia:{...c.barbearia,logoUrl:v}}))} placeholder="https://…/logo.png"/></Field></div>
               <Field label="Instagram (URL)"><TextInput value={cfg.barbearia.instagram||""} onChange={v=>configStore.set(c=>({...c,barbearia:{...c.barbearia,instagram:v}}))} placeholder="https://instagram.com/…"/></Field>
               <Field label="Facebook (URL)"><TextInput value={cfg.barbearia.facebook||""} onChange={v=>configStore.set(c=>({...c,barbearia:{...c.barbearia,facebook:v}}))} placeholder="https://facebook.com/…"/></Field>
-              <div style={{gridColumn:"1 / -1"}}><Field label="Avaliação no Google (URL de avaliar)"><TextInput value={cfg.barbearia.google||""} onChange={v=>configStore.set(c=>({...c,barbearia:{...c.barbearia,google:v}}))} placeholder="https://maps.app.goo.gl/…"/></Field></div>
+              <div className="aq-config-span-all"><Field label="Avaliação no Google (URL de avaliar)"><TextInput value={cfg.barbearia.google||""} onChange={v=>configStore.set(c=>({...c,barbearia:{...c.barbearia,google:v}}))} placeholder="https://maps.app.goo.gl/…"/></Field></div>
             </div>
           </div>
-          <div style={{marginTop:S.md,display:"flex",gap:8,justifyContent:"flex-end"}}>
+          <div className="aq-config-action-row">
             <Btn variant="secondary" size="sm" onClick={()=>{ configStore.set(DEFAULT_CONFIG); toast("Configurações restauradas ao padrão", A.amber, "warning"); }}>Restaurar padrão</Btn>
-            <Btn size="sm" onClick={salvarConfigGAS}><Ico n="check" size={11} color="#fff"/>Salvar</Btn>
+            {ENV.hasBackend && <Btn size="sm" onClick={salvarConfigGAS} disabled={configSaveStatus.state==="pending"}><Ico n="check" size={11} color="#fff"/>Salvar no servidor</Btn>}
           </div>
         </Card>
       )}
       {tab==="agenda"&&(
-        <Card style={{animation:`fadeUp ${M.base}`}}>
+        <Card className="aq-config-remote-card" style={{animation:`fadeUp ${M.base}`}}>
           <SectionHead title="Google Agenda da barbearia" sub="Para onde os agendamentos vão, além da planilha"/>
           {!ENV.hasBackend ? (
-            <div style={{color:A.textSec,fontSize:13}}>Conecte o backend (GAS) no menu Sistema para usar esta opção.</div>
+            <div className="aq-config-feedback" data-state="info">Backend não conectado. A vinculação e a leitura do status exigem o servidor.</div>
           ) : (
-          <div style={{display:"flex",flexDirection:"column",gap:S.md}}>
-            <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-              <span style={{fontSize:12,color:A.textMuted}}>Status:</span>
-              {cal.status==="ok" ? (
-                <span style={{color:A.green,fontWeight:700,fontSize:13}}>● Conectado{cal.nome?` — ${cal.nome}`:""}</span>
-              ) : cal.status==="invalido" ? (
-                <span style={{color:A.red,fontWeight:700,fontSize:13}}>● ID inválido ou sem acesso</span>
-              ) : (
-                <span style={{color:A.textMuted,fontWeight:700,fontSize:13}}>● Desligado (salvando só na planilha)</span>
-              )}
+          <div className="aq-config-calendar-content">
+            <div className="aq-config-status-line" role="status">
+              <span>Status da agenda</span>
+              <strong className="aq-config-status" data-active={cal.status==="ok"?"true":"false"}>
+                {calLoadStatus.state==="loading"?"Consultando…":cal.status==="ok"?"Conectada"+(cal.nome?" — "+cal.nome:""):cal.status==="invalido"?"ID inválido ou sem acesso":calLoadStatus.state==="success"?"Desligada; usando somente a planilha":"Aguardando consulta"}
+              </strong>
             </div>
+            {calLoadStatus.state==="loading" && <div className="aq-config-feedback" role="status">{calLoadStatus.message}</div>}
+            {calLoadStatus.state==="error" && <div className="aq-config-feedback" data-state="error" role="alert">
+              <span>{calLoadStatus.message}</span><Btn variant="secondary" size="sm" onClick={carregarCalendario}>Tentar consultar novamente</Btn>
+            </div>}
             <Field label="ID da agenda (Google Agenda → Configurações da agenda → Integrar agenda → ID da agenda)">
-              <TextInput value={cal.calendarId} onChange={v=>setCal(c=>({...c,calendarId:v}))} placeholder="xxxxxxxx@group.calendar.google.com"/>
+              <TextInput value={cal.calendarId} onChange={value=>{
+                calEditVersion.current += 1;
+                setCal(current=>({...current,calendarId:value}));
+                setCalSaveStatus({state:"idle",message:""});
+              }} placeholder="xxxxxxxx@group.calendar.google.com"/>
             </Field>
-            <div style={{background:A.bg2,border:`1px solid ${A.border}`,borderRadius:R.md,padding:S.md,fontSize:12,color:A.textSec,lineHeight:1.65}}>
-              <b style={{color:A.textPri}}>Como configurar:</b><br/>
-              1. No Google Agenda da barbearia, crie uma agenda só dela (ex.: "AQUINO Agenda").<br/>
-              2. Nas configurações dessa agenda → "Integrar agenda" → copie o <b>ID da agenda</b>.<br/>
-              3. Cole acima e clique em Salvar. A partir daí, <b>todo novo agendamento</b> aparece nela (os antigos não voltam sozinhos).
+            <div className="aq-config-instructions">
+              <b>Como configurar</b>
+              <ol>
+                <li>Crie uma agenda exclusiva para a barbearia no Google Agenda.</li>
+                <li>Copie o ID nas opções de integração da agenda.</li>
+                <li>Cole o ID e salve. Só novos agendamentos serão enviados; os antigos não são importados.</li>
+              </ol>
             </div>
-            <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}>
-              {(cal.status==="ok"||cal.calendarId) && <Btn variant="secondary" size="sm" disabled={calBusy} onClick={()=>setCal(c=>({...c,calendarId:""}))}>Limpar campo</Btn>}
-              <Btn size="sm" disabled={calBusy} onClick={salvarCalendario}><Ico n="check" size={11} color="#fff"/>{calBusy?"Salvando…":"Salvar"}</Btn>
+            <div className="aq-config-action-row">
+              {(cal.status==="ok"||cal.calendarId) && <Btn variant="secondary" size="sm" disabled={calBusy} onClick={()=>{
+                calEditVersion.current += 1;
+                setCal(current=>({...current,calendarId:""}));
+                setCalSaveStatus({state:"idle",message:""});
+              }}>Limpar campo</Btn>}
+              <Btn disabled={calBusy} onClick={salvarCalendario}><Ico n="check" size={11} color="#fff"/>{calBusy?"Salvando…":"Salvar vínculo"}</Btn>
             </div>
-            <div style={{fontSize:11,color:A.textMuted}}>Deixe o campo vazio e clique em Salvar para <b>desvincular</b> (voltar a salvar só na planilha).</div>
+            {calSavedId !== null && (cal.calendarId||"").trim() !== calSavedId && <p className="aq-config-muted">Este ID ainda não foi enviado ao servidor.</p>}
+            {calSaveStatus.message && <div className="aq-config-feedback" data-state={calSaveStatus.state} role={calSaveStatus.state==="error"?"alert":"status"}>
+              <span>{calSaveStatus.message}</span>{calSaveStatus.state==="error" && <Btn variant="secondary" size="sm" onClick={salvarCalendario}>Tentar salvar novamente</Btn>}
+            </div>}
+            <div className="aq-config-note">Deixe o campo vazio e salve para desvincular; novos agendamentos continuarão indo para a planilha.</div>
           </div>
           )}
         </Card>
       )}
+        </section>
+      </div>
+      {serviceDialogOpen && <AdminDialog title={serviceForm.id===null?"Novo serviço":"Editar serviço"} variant="aq-config-dialog" onClose={()=>setServiceDialogOpen(false)}>
+        <form className="aq-dialog-body aq-config-service-form" onSubmit={saveService}>
+          <div className="aq-config-service-form-fields">
+            <label className="aq-config-field">
+              <span>Nome do serviço</span>
+              <input className="aq-config-input" data-initial-focus="true" value={serviceForm.nome} placeholder="Ex.: Pézinho"
+                onChange={event=>setServiceForm(current=>({...current,nome:event.target.value}))}/>
+            </label>
+            <label className="aq-config-field">
+              <span>Preço (R$)</span>
+              <input className="aq-config-input" type="number" min="0" step="0.01" value={serviceForm.preco} placeholder="0,00"
+                onChange={event=>setServiceForm(current=>({...current,preco:event.target.value}))}/>
+            </label>
+            <label className="aq-config-field">
+              <span>Duração (min)</span>
+              <input className="aq-config-input" type="number" min="1" step="1" value={serviceForm.duracao} placeholder="30"
+                onChange={event=>setServiceForm(current=>({...current,duracao:event.target.value}))}/>
+            </label>
+          </div>
+          <label className="aq-config-checkbox">
+            <input type="checkbox" checked={serviceForm.ativo} onChange={event=>setServiceForm(current=>({...current,ativo:event.target.checked}))}/>
+            <span><strong>Serviço ativo</strong><small>Serviços inativos não aparecem no portal do cliente.</small></span>
+          </label>
+          {serviceFormError && <p className="aq-config-form-error" role="alert">{serviceFormError}</p>}
+          <footer className="aq-dialog-footer">
+            <div>
+              <button className="aq-btn aq-quiet" type="button" onClick={()=>setServiceDialogOpen(false)}>Cancelar</button>
+              <button className="aq-btn aq-primary" type="submit">{serviceForm.id===null?"Criar serviço":"Salvar alterações"}</button>
+            </div>
+          </footer>
+        </form>
+      </AdminDialog>}
+      {serviceToDelete && <AdminDialog title="Excluir serviço?" variant="aq-config-dialog" onClose={()=>setServiceToDelete(null)}>
+        <div className="aq-dialog-body aq-config-confirm">
+          <p>“{serviceToDelete.nome}” será removido das configurações locais. A mudança só chega ao portal quando você salvar no servidor.</p>
+          <div className="aq-dialog-footer"><div>
+            <button className="aq-btn aq-quiet" data-initial-focus="true" type="button" onClick={()=>setServiceToDelete(null)}>Cancelar</button>
+            <button className="aq-btn aq-danger" type="button" onClick={excluirServico}>Excluir serviço</button>
+          </div></div>
+        </div>
+      </AdminDialog>}
     </div>
   );
 };
