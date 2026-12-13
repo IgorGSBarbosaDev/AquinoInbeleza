@@ -855,32 +855,48 @@ const SearchModal = ({ agenda, onClose, onNavigate }) => {
 // ─── NOTIFICATIONS PANEL ──────────────────────────────────────────────────
 const NOTIFS_DATA = [
   { id:1, icon:"warning", tone:"red",    title:"Marcos Duarte — risco de falta",   sub:"15:30 · Score 4 · 2 cancelamentos",  time:"agora",    unread:true },
-  { id:2, icon:"spark",   tone:"purple", title:"Horário 18:30 vago · Fila pronta", sub:"Diego Rocha e André Braga aguardam",   time:"14 min",   unread:true },
-  { id:3, icon:"star",    tone:"cyan",   title:"Lucas Ferreira — VIP reativação",  sub:"38 dias sem visitar · R$ 1.680 gasto", time:"1h",       unread:true },
+  { id:2, icon:"queue",   tone:"purple", title:"Horário 18:30 vago · Fila pronta", sub:"Diego Rocha e André Braga aguardam",   time:"14 min",   unread:true },
+  { id:3, icon:"loyalty", tone:"cyan",   title:"Lucas Ferreira — VIP reativação",  sub:"38 dias sem visitar · R$ 1.680 gasto", time:"1h",       unread:true },
   { id:4, icon:"check",   tone:"green",  title:"Carlos Mendes — atendimento ok",   sub:"Corte + Barba · R$ 65 · 08:00",        time:"3h",       unread:false },
-  { id:5, icon:"zap",     tone:"amber",  title:"Meta do dia: 81% atingida",        sub:"R$ 487 de R$ 600",                     time:"5h",       unread:false },
+  { id:5, icon:"target",  tone:"amber",  title:"Meta do dia: 81% atingida",        sub:"R$ 487 de R$ 600",                     time:"5h",       unread:false },
 ];
 
 const NotificationsPanel = ({ notifications, setNotifications, onClose }) => {
   const unread = notifications.filter(item => item.unread).length;
-  const markRead = id => setNotifications(items => items.map(item =>
-    id == null || item.id === id ? { ...item, unread: false } : item));
+  const statusRef = useRef(null);
+  const markRead = id => {
+    setNotifications(items => items.map(item =>
+      id == null || item.id === id ? { ...item, unread: false } : item));
+    requestAnimationFrame(() => statusRef.current?.focus({ preventScroll: true }));
+  };
   return (
     <AdminDialog title="Notificações" variant="aq-notification-dialog" onClose={onClose}>
       <div className="aq-dialog-body">
         <div className="aq-notification-tools">
-          <span role="status">{unread ? `${unread} por ler` : "Nenhuma nova"}</span>
-          {unread > 0 && <button className="aq-btn aq-quiet" type="button" onClick={() => markRead(null)}>Marcar todas como lidas</button>}
+          <span className="aq-notification-count" role="status" tabIndex={-1} ref={statusRef}>{unread ? `${unread} por ler` : "Nenhuma nova"}</span>
+          {unread > 0 && <button className="aq-btn aq-quiet" type="button" onClick={() => markRead(null)}><Ico n="check" size={16}/>Marcar todas como lidas</button>}
         </div>
-        {notifications.map(item => (
-          <button className="aq-result aq-notification" type="button" key={item.id} data-unread={item.unread} aria-disabled={!item.unread}
-            onClick={() => item.unread && markRead(item.id)}>
-            <Ico n={item.icon} size={19} color={A[item.tone]}/>
-            <span><strong>{item.title}</strong><small>{item.sub}</small></span>
-            <small>{item.unread && "Nova · "}{item.time}</small>
-          </button>
-        ))}
-        {!notifications.length && <p className="aq-empty">As notificações em tempo real ainda não estão disponíveis.</p>}
+        {!!notifications.length && <ul className="aq-notification-list" aria-label="Lista de notificações">
+          {notifications.map(item => {
+            const content = (
+              <>
+                <span className="aq-notification-icon">
+                  <Ico n={item.icon} size={20} color={A[item.tone]}/>
+                </span>
+                <span className="aq-notification-copy"><strong>{item.title}</strong><small>{item.sub}</small></span>
+                <span className="aq-notification-meta">
+                  {item.unread && <span className="aq-notification-dot" aria-hidden="true"/>}
+                  <span>{item.unread && "Nova · "}{item.time}</span>
+                </span>
+              </>
+            );
+            return item.unread
+              ? <li key={item.id} style={{ "--aq-notification-tone": A[item.tone] }}><button className="aq-notification" type="button" data-unread="true"
+                  onClick={() => markRead(item.id)} aria-label={`${item.title}. ${item.sub}. Nova, ${item.time}. Marcar como lida.`}>{content}</button></li>
+              : <li key={item.id} style={{ "--aq-notification-tone": A[item.tone] }}><article className="aq-notification" data-unread="false">{content}</article></li>;
+          })}
+        </ul>}
+        {!notifications.length && <div className="aq-notification-empty" role="status"><span><Ico n="bell" size={20}/></span><p>As notificações em tempo real ainda não estão disponíveis.</p></div>}
       </div>
     </AdminDialog>
   );
@@ -1025,7 +1041,9 @@ const Ico = ({ n, size=14, color }) => {
     search:   <><circle cx={10} cy={10} r={6} stroke={c} strokeWidth="1.4" fill="none"/><path d="M20 20l-4.3-4.3" stroke={c} strokeWidth="1.4" strokeLinecap="round"/></>,
     plus:     <path d="M12 5v14M5 12h14" stroke={c} strokeWidth="1.4" strokeLinecap="round"/>,
     check:    <path d="M4 12l5 5 9-9" stroke={c} strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round"/>,
-    warning:  <><path d="M10.3 3.7L2 20h16L9.7 3.7a.3.3 0 0 0-.5-.4z" stroke={c} strokeWidth="1.4" fill="none" strokeLinejoin="round"/><path d="M12 10v4M12 16.5v.5" stroke={c} strokeWidth="1.4" strokeLinecap="round"/></>,
+    warning:  <><path d="M12 3.5 2.8 20h18.4L12 3.5Z" stroke={c} strokeWidth="1.6" fill="none" strokeLinejoin="round"/><path d="M12 9v5" stroke={c} strokeWidth="1.6" strokeLinecap="round"/><circle cx={12} cy={17.2} r={.9} fill={c}/></>,
+    queue:    <><circle cx={8.5} cy={8} r={3} stroke={c} strokeWidth="1.6" fill="none"/><path d="M3 19c0-3 2.2-5 5.5-5s5.5 2 5.5 5M17 6.5a2.5 2.5 0 0 1 0 5M17 14c2.5.2 4 2 4 4" stroke={c} strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round"/></>,
+    target:   <><circle cx={12} cy={12} r={9} stroke={c} strokeWidth="1.6" fill="none"/><circle cx={12} cy={12} r={4.5} stroke={c} strokeWidth="1.6" fill="none"/><circle cx={12} cy={12} r={1.4} fill={c}/></>,
     zap:      <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" stroke={c} strokeWidth="1.4" fill="none" strokeLinejoin="round"/>,
     spark:    <><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6L12 2z" stroke={c} strokeWidth="1.3" fill="none" strokeLinejoin="round"/></>,
     star:     <path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6L12 2z" stroke={c} strokeWidth="1.3" fill={`${c}18`} strokeLinejoin="round"/>,
