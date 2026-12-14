@@ -160,6 +160,40 @@ dispensa `setupSheets`, que limpa as abas existentes.
 6. Implantar → App da Web → Executar como **Eu** · Acesso **Qualquer pessoa** →
    copie a URL `/exec` para `VITE_GAS_URL`. `VITE_SITE_TOKEN` = `SITE_TOKEN`.
 
+## Preferências de mensagens (AQ-V2-03)
+
+| Categoria | Canais | Padrão sem escolha registrada |
+| --- | --- | --- |
+| Atendimento, incluindo confirmações, lembretes de reserva, cobrança de sinal e avisos de vaga | WhatsApp | Ativo |
+| Atendimento, incluindo confirmação e convite do Google Calendar | E-mail | Ativo quando a integração correspondente estiver configurada |
+| Pesquisa após atendimento concluído | WhatsApp | Ativo |
+| Marketing, incluindo campanhas, aniversários e convites de retorno | WhatsApp | Bloqueado até haver escolha afirmativa |
+
+Respostas a mensagens recebidas e alertas internos seguem seus próprios fluxos.
+O painel recebe só o resultado operacional dos disparos. Os lembretes manuais
+e o envio de sinal exigem credencial de administrador ou recepção.
+
+A aba `PreferenciasMensagens` é criada na primeira gravação e guarda telefone
+normalizado, horário, origem e escolhas em uma única linha por alteração. A
+última linha representa a escolha vigente. Os vetos `optout_<telefone>=1`
+continuam valendo para marketing. Preserve essas propriedades em bases existentes.
+O comando **SAIR** no WhatsApp registra o bloqueio promocional quando a assinatura
+do webhook é verificada. A confirmação é enviada depois da gravação.
+
+`MensagensPendentes` ganha a coluna I `Categoria` no primeiro enfileiramento.
+O reenvio lê a decisão vigente antes de cada tentativa e finaliza como
+`suprimido` o item cuja categoria ou canal estiver bloqueado. Pendências
+legadas sem categoria também ficam suprimidas, pois texto e nome de modelo
+podem ter vindo de campanhas. A fila conserva as linhas para revisão.
+A regra de e-mail vale para novos envios e convites. Convites já emitidos
+continuam sob controle do Google Calendar.
+
+O portal depende de sessão verificada no servidor para disponibilizar
+preferências ao cliente. Ao integrar essa sessão, derive o telefone da
+identidade verificada e trate a reativação após um descadastro legado como
+novo consentimento explícito. Para validar com dados fictícios, rode
+`node --test tests/preferencias-mensagens.test.mjs`.
+
 ## Revisão de cadastros duplicados (AQ-V2-17)
 
 Em **Clientes → Revisar duplicatas**, um administrador pode partir de uma coincidência
