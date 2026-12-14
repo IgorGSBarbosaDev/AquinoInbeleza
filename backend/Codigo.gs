@@ -23,11 +23,12 @@
 var SHEETS = { CLIENTES:'Clientes', AGENDAMENTOS:'Agendamentos', FINANCEIRO:'Financeiro', SERVICOS:'Servicos', FEEDBACKS:'Feedbacks', FILA_ESPERA:'FilaEspera', PENDENTES:'MensagensPendentes', METRICAS:'Metricas', LOG:'Log', CAIXA:'Caixa', COMANDAS:'Comandas', CUPONS:'Cupons', PONTOS:'Pontos', BLOQUEIOS:'Bloqueios', WA_EVENTOS:'WhatsAppEventos' };
 
 var HEADERS = {
-  // Email é APPEND-ONLY no fim (col J) — não desloca os índices canônicos existentes.
+  // Email, dependentes, foto, bloqueio, pontos, mesclagem e indicação são append-only.
   // Dependentes (col K) também é append-only: JSON [{nome,nascimento}] dos filhos/dependentes.
   // Foto (col L) também é append-only: link da foto do cliente (no Google Drive).
-  // Pontos (col N) é append-only: saldo de pontos de fidelidade (ERP v7).
-  CLIENTES:     ['ClienteID','Telefone','Nome','NomeAbreviado','UltimoAgendamento','TotalAgendamentos','IntervaloDias','Nascimento','UltimoLembrete','Email','Dependentes','Foto','Bloqueado','Pontos','MescladoPara'],
+  // Pontos (col N) e MescladoPara (col O) são append-only.
+  // Origem, indicador, datas de atribuição e código também são append-only (P:T).
+  CLIENTES:     ['ClienteID','Telefone','Nome','NomeAbreviado','UltimoAgendamento','TotalAgendamentos','IntervaloDias','Nascimento','UltimoLembrete','Email','Dependentes','Foto','Bloqueado','Pontos','MescladoPara','Origem','IndicadorID','OrigemEm','CodigoIndicacao','IndicacaoEm'],
   // Para (col O) também é append-only: nome do dependente quando o atendimento é p/ um filho.
   AGENDAMENTOS: ['ID','Nome','NomeAbreviado','Telefone','ClienteID','Servico','Duracao','Data','Horario','Preco','Status','CriadoEm','SinalStatus','Barbeiro','Para','Observacao','HistoricoPresenca','BarbeiroID'],
   FINANCEIRO:   ['Data','Tipo','Categoria','Descricao','Valor','Profissional','AgendamentoID','FormaPagamento','Status'],
@@ -49,7 +50,7 @@ var HEADERS = {
 };
 
 // Índices de coluna (0-based) — espelham os mnemônicos do master
-var CLI = { ID:0, TEL:1, NOME:2, ABREV:3, ULTIMO_AG:4, TOTAL:5, INTERVALO:6, NASC:7, ULTIMO_LEM:8, EMAIL:9, DEP:10, FOTO:11, BLOQ:12, PONTOS:13, MESCLADO:14 };
+var CLI = { ID:0, TEL:1, NOME:2, ABREV:3, ULTIMO_AG:4, TOTAL:5, INTERVALO:6, NASC:7, ULTIMO_LEM:8, EMAIL:9, DEP:10, FOTO:11, BLOQ:12, PONTOS:13, MESCLADO:14, ORIGEM:15, INDICADOR_ID:16, ORIGEM_EM:17, CODIGO_INDICACAO:18, INDICACAO_EM:19 };
 var AG  = { ID:0, NOME:1, ABREV:2, TEL:3, CLI_ID:4, SERV:5, DUR:6, DATA:7, HORA:8, PRECO:9, STATUS:10, CRIADO:11, SINAL:12, BARBEIRO:13, PARA:14, OBS:15, PRESENCA_HIST:16, BARBEIRO_ID:17 };
 var MP_ = { ID:0, TS:1, TIPO:2, DESTINO:3, CONTEUDO:4, TENTATIVAS:5, ERRO:6, STATUS:7 };
 
@@ -491,6 +492,9 @@ function doPost(e) {
       case 'barbeiroDelete':   return requireRole_(body, 'barbeiroDelete',  function(){ return actionBarbeiroDelete_(body); });
       case 'clienteBloquear':  return requireRole_(body, 'clienteBloquear', function(){ return comLockOperacao_(function(){ return actionClienteBloquear_(body); }); });
       case 'clienteExcluir':   return requireRole_(body, 'clienteExcluir',  function(){ return comLockOperacao_(function(){ return actionClienteExcluir_(body); }); });
+      case 'clienteIndicacaoResumo': return requireAdmin_(body, function(){ return actionClienteIndicacaoResumo_(body); });
+      case 'clienteOrigemAtualizar': return requireAdmin_(body, function(){ return comLockOperacao_(function(){ return actionClienteOrigemAtualizar_(body); }); });
+      case 'clienteCodigoIndicacao': return requireAdmin_(body, function(){ return comLockOperacao_(function(){ return actionClienteCodigoIndicacao_(body); }); });
       case 'clienteMesclagemListar': return requireAdmin_(body, actionClienteMesclagemListar_);
       case 'clienteMesclagemPrevia': return requireAdmin_(body, function(){ return comLockOperacao_(function(){ return actionClienteMesclagemPrevia_(body); }); });
       case 'clienteMesclagemConfirmar': return requireAdmin_(body, function(){ return comLockOperacao_(function(){ return actionClienteMesclagemConfirmar_(body); }); });
@@ -615,6 +619,10 @@ function respostaErro_(code) {
     sem_permissao:'Seu perfil não tem permissão para esta ação',
     barbeiro_invalido:'Profissional indisponível. Atualize a página e escolha um profissional da lista.',
     servico_invalido:'Serviço indisponível. Atualize a página e escolha um serviço da lista.',
+    codigo_indicacao_invalido:'Código de indicação inválido ou indisponível.',
+    indicacao_apenas_novo_cadastro:'A indicação só pode ser associada ao primeiro cadastro.',
+    estrutura_origem_clientes_incompativel:'As colunas de origem ou indicação estão ocupadas. Revise a estrutura da planilha.',
+    origem_invalida:'Origem de cadastro inválida.', periodo_invalido:'Período inválido.',
   };
   return { success:false, code:code, error: msgs[code] || 'Erro' };
 }
@@ -733,6 +741,8 @@ function perfilMesclagem_(row) {
     dependentes:parseDependentes_(row[CLI.DEP]), foto:!!row[CLI.FOTO], bloqueado:ehBloqueado_(row),
     pontos:Number(row[CLI.PONTOS]) || 0, agendamentos:Number(row[CLI.TOTAL]) || 0,
     ultimoAgendamento:dataVisitaMesclagem_(row[CLI.ULTIMO_AG]), intervaloDias:row[CLI.INTERVALO] || 15,
+    origem:origemClienteEfetiva_(row), temIndicacao:!!row[CLI.INDICADOR_ID],
+    codigoIndicacao:String(row[CLI.CODIGO_INDICACAO] || ''),
   };
 }
 
@@ -744,6 +754,12 @@ function planoMesclagem_(principalId, duplicadoId) {
   if ((colunaArquivo && colunaArquivo !== 'MescladoPara') ||
       (!colunaArquivo && clientes.slice(1).some(function(row){ return row[CLI.MESCLADO]; })))
     return respostaErro_('estrutura_clientes_incompativel');
+  for (var colunaOrigem = CLI.ORIGEM; colunaOrigem <= CLI.INDICACAO_EM; colunaOrigem++) {
+    var cabecalhoOrigem = clientes[0] && clientes[0][colunaOrigem];
+    if ((cabecalhoOrigem && cabecalhoOrigem !== HEADERS.CLIENTES[colunaOrigem]) ||
+        (!cabecalhoOrigem && clientes.slice(1).some(function(row){ return row[colunaOrigem]; })))
+      return respostaErro_('estrutura_origem_clientes_incompativel');
+  }
   var principal, duplicado;
   for (var i = 1; i < clientes.length; i++) {
     var row = clientes[i];
@@ -761,6 +777,24 @@ function planoMesclagem_(principalId, duplicadoId) {
   var a = principal.row, b = duplicado.row;
   var perfil = a.slice();
   var campos = {};
+  // O principal prevalece quando já tem atribuição. Um campo vazio herda o valor
+  // do arquivado; os dados originais do arquivado continuam preservados na linha histórica.
+  if (!a[CLI.ORIGEM] && b[CLI.ORIGEM]) {
+    perfil[CLI.ORIGEM] = b[CLI.ORIGEM];
+    campos[CLI.ORIGEM] = 'Origem do cadastro';
+  }
+  if (!a[CLI.ORIGEM_EM] && b[CLI.ORIGEM_EM]) {
+    perfil[CLI.ORIGEM_EM] = b[CLI.ORIGEM_EM];
+    campos[CLI.ORIGEM_EM] = 'Data da origem';
+  }
+  if (!a[CLI.INDICADOR_ID] && b[CLI.INDICADOR_ID]) {
+    perfil[CLI.INDICADOR_ID] = b[CLI.INDICADOR_ID];
+    campos[CLI.INDICADOR_ID] = 'Atribuição de indicação';
+  }
+  if (!a[CLI.INDICACAO_EM] && b[CLI.INDICACAO_EM]) {
+    perfil[CLI.INDICACAO_EM] = b[CLI.INDICACAO_EM];
+    campos[CLI.INDICACAO_EM] = 'Data da indicação';
+  }
   [
     [CLI.NOME,'Nome'], [CLI.TEL,'Telefone'], [CLI.EMAIL,'E-mail'], [CLI.NASC,'Nascimento'],
     [CLI.FOTO,'Foto'], [CLI.INTERVALO,'Intervalo de retorno'],
@@ -940,6 +974,111 @@ function actionClienteHistorico_(b) {
     return { data:dataVisitaMesclagem_(a[AG.DATA]), servico:a[AG.SERV], preco:Number(a[AG.PRECO]) || 0, status:a[AG.STATUS] };
   });
   return { success:true, historico:historico };
+}
+
+var ORIGENS_CLIENTE = ['portal','indicacao','instagram','google','whatsapp','presencial','painel','importacao','outro'];
+var ORIGENS_CLIENTE_ROTULOS = {
+  portal:'Portal', indicacao:'Indicação', instagram:'Instagram', google:'Google', whatsapp:'WhatsApp',
+  presencial:'Presencial', painel:'Painel', importacao:'Importação', outro:'Outro',
+};
+
+function diaISOIndicacao_(valor) {
+  if (valor instanceof Date) return Utilities.formatDate(valor, tz_(), 'yyyy-MM-dd');
+  var dia = String(valor || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dia)) return '';
+  var data = new Date(dia + 'T00:00:00Z');
+  return !isNaN(data.getTime()) && data.toISOString().slice(0, 10) === dia ? dia : '';
+}
+
+function origemClienteEfetiva_(row) {
+  if (row && row[CLI.INDICADOR_ID]) return 'indicacao';
+  var origem = String(row && row[CLI.ORIGEM] || '').toLowerCase();
+  return ORIGENS_CLIENTE.indexOf(origem) >= 0 ? origem : '';
+}
+
+function actionClienteIndicacaoResumo_(b) {
+  var inicioInformado = String(b.inicio || '').trim(), fimInformado = String(b.fim || '').trim();
+  var inicio = diaISOIndicacao_(inicioInformado), fim = diaISOIndicacao_(fimInformado);
+  if (!inicioInformado && !fimInformado) {
+    var dias = Math.min(365, Math.max(1, parseInt(b.dias, 10) || 30));
+    fim = hojeISO_();
+    var fimDate = new Date(fim + 'T00:00:00Z');
+    fimDate.setUTCDate(fimDate.getUTCDate() - (dias - 1));
+    inicio = fimDate.toISOString().slice(0, 10);
+  }
+  if (!inicio || !fim || inicio > fim) return respostaErro_('periodo_invalido');
+  var intervalo = Math.floor((new Date(fim + 'T00:00:00Z') - new Date(inicio + 'T00:00:00Z')) / 86400000) + 1;
+  if (intervalo > 366) return respostaErro_('periodo_invalido');
+
+  var contagens = {};
+  ORIGENS_CLIENTE.forEach(function(origem){ contagens[origem] = 0; });
+  var semOrigemLegada = 0;
+  linhasExistentes_(SHEETS.CLIENTES).slice(1).filter(clienteAtivo_).forEach(function(row) {
+    var origem = origemClienteEfetiva_(row);
+    if (!origem) { semOrigemLegada++; return; }
+    var dataAtribuicao = row[CLI.INDICADOR_ID]
+      ? (diaISOIndicacao_(row[CLI.INDICACAO_EM]) || diaISOIndicacao_(row[CLI.ORIGEM_EM]))
+      : diaISOIndicacao_(row[CLI.ORIGEM_EM]);
+    if (!dataAtribuicao || dataAtribuicao < inicio || dataAtribuicao > fim) return;
+    contagens[origem]++;
+  });
+  var canais = ORIGENS_CLIENTE.map(function(origem){
+    return { origem:origem, rotulo:ORIGENS_CLIENTE_ROTULOS[origem], total:contagens[origem] };
+  });
+  return {
+    success:true, inicio:inicio, fim:fim,
+    total:canais.reduce(function(total, canal){ return total + canal.total; }, 0),
+    semOrigemLegada:semOrigemLegada, canais:canais,
+  };
+}
+
+function actionClienteOrigemAtualizar_(b) {
+  if (!garantirSchemaClienteIndicacao_()) return respostaErro_('estrutura_origem_clientes_incompativel');
+  var id = String(b.clienteId || ''), origem = String(b.origem || '').toLowerCase();
+  if (!id || !findRow_(SHEETS.CLIENTES, CLI.ID, id)) return respostaErro_('cadastro_indisponivel');
+  if (origem && ORIGENS_CLIENTE.indexOf(origem) < 0) return respostaErro_('origem_invalida');
+  var cliente = findRow_(SHEETS.CLIENTES, CLI.ID, id), row = cliente.obj;
+  var origemAnterior = origemClienteEfetiva_(row), indicadorAnterior = String(row[CLI.INDICADOR_ID] || '');
+  var indicadorNovo = '';
+  if (origem === 'indicacao') {
+    if (origemAnterior === 'indicacao' && indicadorAnterior && !String(b.codigoIndicacao || '').trim()) {
+      indicadorNovo = indicadorAnterior;
+    } else {
+      var indicador = resolverIndicadorPorCodigo_(b.codigoIndicacao);
+      if (!indicador) return respostaErro_('codigo_indicacao_invalido');
+      if (indicador.clienteId === id) return respostaErro_('codigo_indicacao_invalido');
+      indicadorNovo = indicador.clienteId;
+    }
+  }
+  var dataAnterior = row[CLI.ORIGEM_EM], indicacaoDataAnterior = row[CLI.INDICACAO_EM];
+  if (origemAnterior === origem && indicadorAnterior === indicadorNovo) {
+    return { success:true, origem:origem, origemEm:dataAnterior || '', temIndicacao:!!indicadorNovo, unchanged:true };
+  }
+  var agora = origem ? nowISO_() : '';
+  var mudouIndicador = indicadorAnterior !== indicadorNovo;
+  setCell_(SHEETS.CLIENTES, cliente.rowIndex, CLI.ORIGEM, origem);
+  setCell_(SHEETS.CLIENTES, cliente.rowIndex, CLI.INDICADOR_ID, indicadorNovo);
+  setCell_(SHEETS.CLIENTES, cliente.rowIndex, CLI.ORIGEM_EM, agora);
+  setCell_(SHEETS.CLIENTES, cliente.rowIndex, CLI.INDICACAO_EM,
+    indicadorNovo ? (mudouIndicador ? agora : (indicacaoDataAnterior || agora)) : '');
+  registrarMetrica_('origem_cliente_corrigida', 1, {
+    clienteId:id, origemAnterior:origemAnterior, origemNova:origem,
+    indicadorAnterior:indicadorAnterior, indicadorNovo:indicadorNovo,
+    origemEmAnterior:dataAnterior || '', indicacaoEmAnterior:indicacaoDataAnterior || '',
+  });
+  return { success:true, origem:origem, origemEm:agora, temIndicacao:!!indicadorNovo };
+}
+
+function actionClienteCodigoIndicacao_(b) {
+  if (!garantirSchemaClienteIndicacao_()) return respostaErro_('estrutura_origem_clientes_incompativel');
+  var id = String(b.clienteId || ''), cliente = findRow_(SHEETS.CLIENTES, CLI.ID, id);
+  if (!cliente) return respostaErro_('cadastro_indisponivel');
+  var codigo = String(cliente.obj[CLI.CODIGO_INDICACAO] || '');
+  if (!codigo) {
+    codigo = gerarCodigoIndicacaoUnico_();
+    setCell_(SHEETS.CLIENTES, cliente.rowIndex, CLI.CODIGO_INDICACAO, codigo);
+  }
+  return { success:true, codigo:codigo };
 }
 
 // ─── ATUALIZAR PERFIL DO CLIENTE (R2 estendido / Fatia A) ───────────────────
@@ -1244,6 +1383,13 @@ function gravarAgendamento_(b) {
 
   var cliBloq = findClienteByTel_(tel);
   if (cliBloq && ehBloqueado_(cliBloq.obj)) return { success:false, error:'cliente_bloqueado' };
+  var codigoIndicacao = String(b.codigoIndicacao || '').trim();
+  var indicador = null;
+  if (codigoIndicacao) {
+    indicador = resolverIndicadorPorCodigo_(codigoIndicacao);
+    if (!indicador || (cliBloq && cliBloq.obj) || ehAdminManual || indicador.clienteId === (cliBloq && cliBloq.obj[CLI.ID]))
+      return respostaErro_((cliBloq && cliBloq.obj) ? 'indicacao_apenas_novo_cadastro' : 'codigo_indicacao_invalido');
+  }
   var agenda = agendaDoDia_(data, cfg, profissional);
   if (agenda.erro) return { success:false, error:agenda.erro };
   if (!horarioDisponivel_(agenda, data, horario, duracao, cfg, ehAdminManual, Date.now())) {
@@ -1264,7 +1410,10 @@ function gravarAgendamento_(b) {
     return { success:false, error:'A coluna de ID do profissional está ocupada. Confira a planilha de agendamentos.' };
   }
 
-  var cli = upsertCliente_(nome, tel, data, b.nascimento, b.intervaloDias, b.email, serializarDependentes_(b.dependentes), b.foto);
+  var cli = upsertCliente_(nome, tel, data, b.nascimento, b.intervaloDias, b.email,
+    serializarDependentes_(b.dependentes), b.foto,
+    ehAdminManual ? 'painel' : (indicador ? 'indicacao' : 'portal'), indicador && indicador.clienteId);
+  if (cli && cli.success === false) return cli;
   var id = gerarIdAgendamento_();
   var abrev = formatarNomeAbrev_(nome);
   var barbeiro = profissional ? sanitizar_(profissional.nome) : '';
@@ -1526,6 +1675,7 @@ function actionCampanha_(b) {
 function importarClientes_(b) {
   var lista = Array.isArray(b.clientes) ? b.clientes : [];
   if (!lista.length) return { success:false, error:'lista_vazia' };
+  if (!garantirSchemaClienteIndicacao_()) return respostaErro_('estrutura_origem_clientes_incompativel');
   var MAX = 500; if (lista.length > MAX) lista = lista.slice(0, MAX);
   var rows = getRowsData_(SHEETS.CLIENTES);
   var idx = {}, maxId = maiorClienteId_(rows);
@@ -1552,7 +1702,8 @@ function importarClientes_(b) {
       var id = 'CLI-' + String(maxId).padStart(3, '0');
       sheet_(SHEETS.CLIENTES).appendRow([
         id, tel, nome, sanitizar_(formatarNomeAbrev_(nome)), '', 0, validarIntervalo_(null), sanitizar_(nasc), '',
-        (email && validarEmail_(email)) ? email : '', '', '',
+        (email && validarEmail_(email)) ? email : '', '', '', '', 0, '',
+        'importacao', '', nowISO_(), gerarCodigoIndicacaoUnico_(), '',
       ]);
       idx[tel] = { rowIndex: -1, obj: null }; // evita duplicar o mesmo telefone dentro do lote
       novos++;
@@ -1974,7 +2125,11 @@ function actionDashboard_(perfil) {
              score:cls.score, nivel:cls.nivel, nivelEmoji:cls.nivelEmoji, status:cls.statusLabel, statusCor:cls.statusCor, risco:shouldFlagRisk_(c[CLI.ID]), cancelamentos:contarCancelamentos_(c[CLI.ID]),
              gasto:gastoDe_(c[CLI.ID]), proximo:proximoDe_(c[CLI.ID]), historico:historicoDe_(c[CLI.ID]), bloqueado:ehBloqueado_(c), pontos:Number(c[CLI.PONTOS])||0,
              marcosFidelidade: progressoMarcos_(c[CLI.ID], dadosMarcos),
-             fidelidade: nivelFidelidade_(porCliente_[c[CLI.ID]]||[], fidCfg) }; // nível por frequência (janela móvel)
+             fidelidade: nivelFidelidade_(porCliente_[c[CLI.ID]]||[], fidCfg),
+             origem:perfil === 'admin' ? origemClienteEfetiva_(c) : '',
+             origemEm:perfil === 'admin' ? (c[CLI.INDICADOR_ID] ? (c[CLI.INDICACAO_EM] || c[CLI.ORIGEM_EM] || '') : (c[CLI.ORIGEM_EM] || '')) : '',
+             temIndicacao:perfil === 'admin' && !!c[CLI.INDICADOR_ID],
+             codigoIndicacao:perfil === 'admin' ? String(c[CLI.CODIGO_INDICACAO] || '') : '' };
   }).sort(function(a,b){ return a.score - b.score; }); // piores primeiro (ação imediata)
   return {
     success:true, autenticado:true,
@@ -3448,7 +3603,65 @@ function sincronizarServicos_(servicos) {
 function nextServicoId_(servicos) { return servicos.reduce(function(m,s){ return Math.max(m, s.id||0); }, 0) + 1; }
 
 // ─── CLIENTES ────────────────────────────────────────────────────────────────
-function upsertCliente_(nome, tel, dataAg, nascimento, intervaloHint, email, dependentesJSON, foto) {
+function garantirSchemaClienteIndicacao_() {
+  var sh = ss_().getSheetByName(SHEETS.CLIENTES);
+  if (!sh) sh = sheet_(SHEETS.CLIENTES);
+  var colunasNecessarias = CLI.INDICACAO_EM + 1;
+  if (sh.getMaxColumns() < colunasNecessarias) {
+    sh.insertColumnsAfter(sh.getMaxColumns(), colunasNecessarias - sh.getMaxColumns());
+  }
+  var cabecalhos = sh.getRange(1, 1, 1, colunasNecessarias).getValues()[0];
+  var ultimaLinha = sh.getLastRow();
+  for (var i = 0; i < colunasNecessarias; i++) {
+    var esperado = HEADERS.CLIENTES[i];
+    if (cabecalhos[i] && cabecalhos[i] !== esperado) return false;
+    if (!cabecalhos[i] && ultimaLinha > 1 && !sh.getRange(2, i + 1, ultimaLinha - 1, 1).isBlank()) return false;
+  }
+  for (var j = 0; j < colunasNecessarias; j++) {
+    if (!cabecalhos[j]) sh.getRange(1, j + 1).setValue(HEADERS.CLIENTES[j]);
+  }
+  return true;
+}
+
+function normalizarCodigoIndicacao_(valor) {
+  var codigo = String(valor || '').toUpperCase().replace(/\s+/g, '');
+  if (!/^AQ-[A-F0-9]{12}$/.test(codigo)) return '';
+  return codigo;
+}
+
+function gerarCodigoIndicacaoUnico_() {
+  var usados = new Set(linhasExistentes_(SHEETS.CLIENTES).slice(1).map(function(row){
+    return normalizarCodigoIndicacao_(row[CLI.CODIGO_INDICACAO]);
+  }).filter(Boolean));
+  for (var tentativa = 0; tentativa < 20; tentativa++) {
+    var codigo = 'AQ-' + Utilities.getUuid().replace(/-/g, '').substring(0, 12).toUpperCase();
+    if (!usados.has(codigo)) return codigo;
+  }
+  throw new Error('Não foi possível gerar um código de indicação único.');
+}
+
+function resolverIndicadorPorCodigo_(valor) {
+  var codigo = normalizarCodigoIndicacao_(valor);
+  if (!codigo) return null;
+  var rows = linhasExistentes_(SHEETS.CLIENTES).slice(1), porId = Object.create(null), donoCodigo = null;
+  rows.forEach(function(row){
+    if (row[CLI.ID]) porId[String(row[CLI.ID])] = row;
+    if (!donoCodigo && normalizarCodigoIndicacao_(row[CLI.CODIGO_INDICACAO]) === codigo) donoCodigo = row;
+  });
+  if (!donoCodigo) return null;
+  var atual = donoCodigo, vistos = Object.create(null);
+  while (atual && atual[CLI.MESCLADO]) {
+    var idAtual = String(atual[CLI.ID] || '');
+    if (vistos[idAtual]) return null;
+    vistos[idAtual] = true;
+    atual = porId[String(atual[CLI.MESCLADO])];
+  }
+  if (!atual || !clienteAtivo_(atual) || ehBloqueado_(atual)) return null;
+  return { clienteId:String(atual[CLI.ID]) };
+}
+
+function upsertCliente_(nome, tel, dataAg, nascimento, intervaloHint, email, dependentesJSON, foto, origem, indicadorId) {
+  if (!garantirSchemaClienteIndicacao_()) return respostaErro_('estrutura_origem_clientes_incompativel');
   var r = findClienteByTel_(tel);
   var intervalo = validarIntervalo_(intervaloHint);
   if (r) {
@@ -3460,9 +3673,15 @@ function upsertCliente_(nome, tel, dataAg, nascimento, intervaloHint, email, dep
     return { id: r.obj[CLI.ID], novo:false, total:novoTotal };
   }
   var id = gerarClienteId_();
+  var origemInicial = String(origem || '').toLowerCase();
+  if (ORIGENS_CLIENTE.indexOf(origemInicial) < 0) origemInicial = 'portal';
+  var indicador = origemInicial === 'indicacao' ? String(indicadorId || '') : '';
+  if (origemInicial === 'indicacao' && !indicador) return respostaErro_('codigo_indicacao_invalido');
+  var agora = origemInicial ? nowISO_() : '';
   sheet_(SHEETS.CLIENTES).appendRow([
     id, tel, sanitizar_(nome), sanitizar_(formatarNomeAbrev_(nome)), dataAg, 1, intervalo, sanitizar_(nascimento||''), '',
-    (email && validarEmail_(email)) ? email : '', dependentesJSON || '', String(foto||''),
+    (email && validarEmail_(email)) ? email : '', dependentesJSON || '', String(foto||''), '', 0, '',
+    origemInicial, indicador, agora, gerarCodigoIndicacaoUnico_(), indicador ? agora : '',
   ]);
   return { id:id, novo:true, total:1 };
 }

@@ -5,7 +5,7 @@ import vm from "node:vm";
 const source = readFileSync(new URL("../../backend/Codigo.gs", import.meta.url), "utf8");
 export const keys = { admin:"admin-ficticio", recepcao:"recepcao-ficticia", barbeiro:"barbeiro-ficticio" };
 
-export function fixtureMesclagem() {
+export function fixtureMesclagem({ withOrigin = false } = {}) {
   let abas = {}, marcadores = new Set(), locked = false;
   const control = { failure:null, busy:false, batches:0 };
   const secrets = { ADMIN_KEY:keys.admin, RECEPCAO_KEY:keys.recepcao, BARBEIRO_KEY:keys.barbeiro, SITE_TOKEN:"site-ficticio" };
@@ -23,11 +23,12 @@ export function fixtureMesclagem() {
       } }),
       getRange:(r, c, height = 1, width = 1) => ({
         getValue:() => data.rows[r - 1]?.[c - 1] ?? "",
-        getValues:() => Array.from({ length:height }, (_, i) =>
-          Array.from({ length:width }, (_, j) => data.rows[r - 1 + i]?.[c - 1 + j] ?? "")),
+        getValues:() => Array.from({ length:height }, (_, row) =>
+          Array.from({ length:width }, (_, col) => data.rows[r - 1 + row]?.[c - 1 + col] ?? "")),
         isBlank:() => data.rows.slice(r - 1, r - 1 + height).every(row => row[c - 1] == null || row[c - 1] === ""),
-        setValue:v => { data.rows[r-1][c-1] = v; },
+        setValue:v => { data.rows[r-1] ??= []; data.rows[r-1][c-1] = v; },
         setValues:values => values.forEach((valuesRow, i) => valuesRow.forEach((value, j) => {
+          data.rows[r - 1 + i] ??= [];
           data.rows[r - 1 + i][c - 1 + j] = value;
         })),
       }),
@@ -107,12 +108,22 @@ export function fixtureMesclagem() {
   }
   const clientes = abas.Clientes;
   clientes.columns = 14;
-  clientes.rows[0].pop();
+  clientes.rows[0] = Array.from(ctx.HEADERS.CLIENTES).slice(0, 14);
   clientes.rows.push(
     ["CLI-002","5500000000001","Caio Teste Lima","Caio L.","2026-08-10",2,15,"","","","[{\"nome\":\"Iara Fictícia\",\"nascimento\":\"20/02/2015\"}]","","",20],
     ["CLI-019","5500000000002","Cáio Teste Lima","Cáio L.","2026-09-10",3,30,"11/05/1994","2026-09-03_reativ","caio@example.invalid","[{\"nome\":\"Iara Fictícia\",\"nascimento\":\"20/02/2015\"},{\"nome\":\"Lia Fictícia\",\"nascimento\":\"\"}]","","true",30],
     ["CLI-021","5500000000003","Outra Pessoa","Outra P.","",0,15],
   );
+  if (withOrigin) {
+    clientes.columns = 26;
+    clientes.rows[0] = Array.from(ctx.HEADERS.CLIENTES);
+    clientes.rows[2][12] = "";
+    const hoje = new Date().toISOString().slice(0,10);
+    const ontem = new Date(Date.now() - 86400000).toISOString().slice(0,10);
+    clientes.rows[1].push("", "portal", "", hoje, "AQ-111111111111", "");
+    clientes.rows[2].push("", "indicacao", "CLI-002", ontem, "AQ-222222222222", ontem);
+    clientes.rows[3].push("", "", "", "", "", "");
+  }
   const ag = (id, owner, tel, date, status) => [id,"Caio Teste Lima","Caio L.",tel,owner,"Corte",40,date,"10:30",40,status];
   abas.Agendamentos.rows.push(
     ag("AG-PRINCIPAL","CLI-002","5500000000001","2026-08-10","realizado"),

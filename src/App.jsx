@@ -121,6 +121,9 @@ const api = {
   clienteBloquear: (key, tel, bloquear) => api._post({ action: "clienteBloquear", key, tel, bloquear }),
   // v10: exclui o cliente do cadastro (agendamentos/financeiro ficam como histórico)
   clienteExcluir: (key, tel) => api._post({ action: "clienteExcluir", key, tel }),
+  clienteIndicacaoResumo: (key, dias = 30) => api._post({ action: "clienteIndicacaoResumo", key, dias }),
+  clienteOrigemAtualizar: (key, clienteId, origem, codigoIndicacao) => api._post({ action: "clienteOrigemAtualizar", key, clienteId, origem, codigoIndicacao }),
+  clienteCodigoIndicacao: (key, clienteId) => api._post({ action: "clienteCodigoIndicacao", key, clienteId }),
   listarFila: (key) => api._post({ action: "listarFila", key }),
   // v5: importação de clientes (CSV) — clientes = [{nome,telefone,nascimento,email}]
   importarClientes: (key, clientes) => api._post({ action: "importarClientes", key, clientes }),
@@ -657,6 +660,10 @@ const adaptDashboard = (r) => {
     historico: Array.isArray(c.historico) ? c.historico.map(h=>({ d: String(h.data||"").split("-").reverse().join("/"), s: h.servico, v: Number(h.preco)||0 })) : [],  // F.4: histórico real
     bloqueado: !!c.bloqueado,               // F.3: cliente bloqueado (blacklist)
     pontos: Number(c.pontos) || 0,          // v7: saldo de pontos de fidelidade
+    origem: c.origem || "",
+    origemEm: c.origemEm || "",
+    temIndicacao: !!c.temIndicacao,
+    codigoIndicacao: c.codigoIndicacao || "",
     marcosFidelidade: c.marcosFidelidade || null,
     fidelidade: c.fidelidade || null,       // nível por frequência (janela móvel) — p/ o badge na lista
   }));
@@ -2340,6 +2347,13 @@ const AgendaPage = ({ agendaState, setAgendaState, onNew, focusSlot, navigate })
   );
 };
 
+const ORIGEM_CLIENTE_OPTIONS = [
+  ["portal", "Portal"], ["indicacao", "Indicação"], ["instagram", "Instagram"], ["google", "Google"],
+  ["whatsapp", "WhatsApp"], ["presencial", "Presencial"], ["painel", "Painel"],
+  ["importacao", "Importação"], ["outro", "Outro"],
+];
+const ORIGEM_CLIENTE_LABEL = Object.fromEntries(ORIGEM_CLIENTE_OPTIONS);
+
 const ClientesPage = ({ initialFilter = "todos" }) => {
   const toast = useToast();
   const live = useLive();
@@ -2356,8 +2370,17 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
   const [importStatus, setImportStatus] = useState("");
   const [clientAction, setClientAction] = useState(null);
   const [clientFeedback, setClientFeedback] = useState(null);
+  const [origemForm, setOrigemForm] = useState("");
+  const [codigoIndicador, setCodigoIndicador] = useState("");
+  const [origemDias, setOrigemDias] = useState(30);
+  const [origemResumo, setOrigemResumo] = useState(null);
+  const [origemResumoErro, setOrigemResumoErro] = useState("");
+  const [origemResumoLoading, setOrigemResumoLoading] = useState(false);
   const searchRef = useRef(null);
   const searchId = useId();
+  const origemPeriodId = useId();
+  const origemSelectId = useId();
+  const codigoIndicadorId = useId();
 
   const parseCSV = (txt) => {
     const linhas = String(txt || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -2403,9 +2426,31 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
     .filter(matchesFilter)
     .filter(client => !search || normalize(`${client.nome ?? ""} ${clientPhone(client)} ${client.nivel ?? ""}`).includes(normalize(search)));
   const sel = selected == null ? null : DB.clientes.find(client => String(client.id) === String(selected)) || null;
+  const loadOrigemResumo = useCallback(async (dias) => {
+    if (!canReview) return;
+    setOrigemResumo(null);
+    setOrigemResumoLoading(true);
+    setOrigemResumoErro("");
+    try {
+      const result = await api.clienteIndicacaoResumo(adminKeyStore.get(), dias);
+      if (result?.success) setOrigemResumo(result);
+      else setOrigemResumoErro("Não foi possível consultar as origens. Confira a conexão e tente novamente.");
+    } catch {
+      setOrigemResumoErro("Falha de conexão ao consultar as origens. Tente novamente.");
+    } finally {
+      setOrigemResumoLoading(false);
+    }
+  }, [canReview]);
+  useEffect(() => { void loadOrigemResumo(origemDias); }, [loadOrigemResumo, origemDias]);
+  useEffect(() => {
+    setOrigemForm(sel?.origem || "");
+    setCodigoIndicador("");
+  }, [sel?.id, sel?.origem]);
   const openClient = client => {
     setClientFeedback(null);
     setCliTab("ficha");
+    setOrigemForm(client.origem || "");
+    setCodigoIndicador("");
     setSelected(client.id);
   };
   const refreshAfterMerge = async () => {
@@ -2596,6 +2641,56 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
     }
   };
 
+  const handleOrigemSalvar = async () => {
+    if (clientAction || !canReview) return;
+    setClientAction("origin");
+    giveFeedback("pending", "Salvando a origem do cadastro…");
+    try {
+      const result = await api.clienteOrigemAtualizar(
+        adminKeyStore.get(), sel.id, origemForm, codigoIndicador.trim(),
+      );
+      if (result?.success) {
+        refreshClientLocally(clients => clients.map(client => String(client.id) === String(sel.id)
+          ? { ...client, origem:result.origem || "", origemEm:result.origemEm || "", temIndicacao:!!result.temIndicacao }
+          : client));
+        setCodigoIndicador("");
+        giveFeedback("success", result.unchanged ? "A origem já estava atualizada." : "Origem do cadastro atualizada.");
+        void loadOrigemResumo(origemDias);
+      } else {
+        const messages = {
+          codigo_indicacao_invalido: "Código inválido, indisponível ou pertencente a este cadastro. Confira o código e tente novamente.",
+          origem_invalida: "Escolha uma origem disponível.",
+          cadastro_indisponivel: "Este cadastro não está mais disponível. Atualize a base e tente novamente.",
+          estrutura_origem_clientes_incompativel: "A estrutura da planilha de clientes tem colunas ocupadas. Revise-a antes de salvar.",
+        };
+        giveFeedback("error", messages[result?.code] || "Não foi possível salvar a origem. Confira os dados e tente novamente.");
+      }
+    } catch {
+      giveFeedback("error", "Falha de conexão ao salvar a origem. Confira a internet e tente novamente.");
+    } finally {
+      setClientAction(null);
+    }
+  };
+
+  const handleCodigoIndicacao = async () => {
+    if (clientAction || !canReview) return;
+    setClientAction("referral-code");
+    giveFeedback("pending", "Preparando o código de indicação…");
+    try {
+      const result = await api.clienteCodigoIndicacao(adminKeyStore.get(), sel.id);
+      if (result?.success && result.codigo) {
+        refreshClientLocally(clients => clients.map(client => String(client.id) === String(sel.id)
+          ? { ...client, codigoIndicacao:result.codigo }
+          : client));
+        giveFeedback("success", "Código pronto para compartilhar com novos clientes.");
+      } else giveFeedback("error", "Não foi possível gerar o código. Confira a conexão e tente novamente.");
+    } catch {
+      giveFeedback("error", "Falha de conexão ao preparar o código. Tente novamente.");
+    } finally {
+      setClientAction(null);
+    }
+  };
+
   const summary = [
     { label: "Ativos", value: DB.clientes.length },
     { label: "VIPs", value: filters[1].count },
@@ -2626,6 +2721,39 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
           {summary.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
         </dl>
       </ShadcnCard>
+
+      {canReview && <ShadcnCard size="sm" className="aq-clients-origin-card" role="region" aria-labelledby="aq-clients-origin-title">
+        <ShadcnCardHeader className="aq-clients-origin-header">
+          <div className="aq-shadcn-card-heading">
+            <ShadcnCardTitle id="aq-clients-origin-title">Origem dos cadastros</ShadcnCardTitle>
+            <ShadcnCardDescription>Resumo por canal, sem nomes ou contatos de quem indicou.</ShadcnCardDescription>
+          </div>
+          <label className="aq-clients-origin-period" htmlFor={origemPeriodId}>
+            Período
+            <select id={origemPeriodId} className="aq-input" value={origemDias}
+              onChange={event => setOrigemDias(Number(event.target.value))}>
+              <option value={7}>Últimos 7 dias</option>
+              <option value={30}>Últimos 30 dias</option>
+              <option value={90}>Últimos 90 dias</option>
+              <option value={365}>Últimos 365 dias</option>
+            </select>
+          </label>
+        </ShadcnCardHeader>
+        <ShadcnCardContent>
+          {origemResumoLoading && <p className="aq-clients-origin-state" role="status">Consultando atribuições…</p>}
+          {origemResumoErro && <p className="aq-clients-feedback aq-clients-feedback-error" role="alert">{origemResumoErro}</p>}
+          {origemResumo && !origemResumoErro && <>
+            <p className="aq-clients-origin-range">{origemResumo.inicio?.split("-").reverse().join("/")} a {origemResumo.fim?.split("-").reverse().join("/")}</p>
+            <dl className="aq-clients-origin-grid">
+              <div><dt>Total atribuído no período</dt><dd>{origemResumo.total}</dd></div>
+              {origemResumo.canais.map(canal => <div key={canal.origem}>
+                <dt>{ORIGEM_CLIENTE_LABEL[canal.origem] || canal.rotulo}</dt><dd>{canal.total}</dd>
+              </div>)}
+              <div className="aq-clients-origin-legacy"><dt>Cadastros ativos antigos sem origem</dt><dd>{origemResumo.semOrigemLegada}</dd></div>
+            </dl>
+          </>}
+        </ShadcnCardContent>
+      </ShadcnCard>}
 
       <ShadcnCard size="sm" className="aq-clients-list-card" role="region" aria-labelledby="aq-clients-list-title">
         <ShadcnCardHeader className="aq-clients-list-header">
@@ -2737,6 +2865,42 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
               <div className="aq-clients-detail-wide"><dt>Último lembrete</dt><dd>{sel.ultimoLembrete || "Nunca enviado"}</dd></div>
               <div className="aq-clients-detail-wide"><dt>Pontos de fidelidade</dt><dd>{Number(sel.pontos) || 0} pontos</dd></div>
             </dl>
+
+            {canReview && <section className="aq-clients-origin-editor" aria-labelledby="aq-clients-origin-editor-title">
+              <div>
+                <h3 id="aq-clients-origin-editor-title">Origem e indicação</h3>
+                <dl className="aq-clients-origin-profile">
+                  <div><dt>Canal registrado</dt><dd>{ORIGEM_CLIENTE_LABEL[sel.origem] || "Não informado (cadastro anterior)"}</dd></div>
+                  <div><dt>Atribuição de indicação</dt><dd>{sel.temIndicacao ? "Código válido associado" : "Sem indicação associada"}</dd></div>
+                </dl>
+                {sel.temIndicacao && <p className="aq-clients-origin-note">O nome e os contatos de quem indicou não são exibidos.</p>}
+              </div>
+              <div className="aq-clients-origin-form">
+                <label htmlFor={origemSelectId}>Canal de origem</label>
+                <select id={origemSelectId} className="aq-input" value={origemForm} disabled={!!clientAction}
+                  onChange={event => setOrigemForm(event.target.value)}>
+                  <option value="">Sem indicação ou origem não informada</option>
+                  {ORIGEM_CLIENTE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+                {origemForm === "indicacao" && <>
+                  <label htmlFor={codigoIndicadorId}>Código de quem indicou</label>
+                  <input id={codigoIndicadorId} className="aq-input" type="text" inputMode="text" autoComplete="off"
+                    maxLength={15} value={codigoIndicador} disabled={!!clientAction}
+                    onChange={event => setCodigoIndicador(event.target.value.toUpperCase().replace(/\s+/g, ""))}
+                    placeholder={sel.temIndicacao ? "Vazio mantém a atribuição atual" : "AQ-000000000000"}/>
+                  <p className="aq-clients-origin-note">Informe um código válido para corrigir ou registrar a indicação. A pessoa não será identificada.</p>
+                </>}
+                <button className="aq-btn aq-primary" type="button" disabled={!!clientAction} onClick={() => void handleOrigemSalvar()}>
+                  {clientAction === "origin" ? "Salvando origem…" : "Salvar origem"}
+                </button>
+              </div>
+              <div className="aq-clients-origin-code">
+                <div><span>Código para compartilhar</span><code>{sel.codigoIndicacao || "Ainda não gerado"}</code></div>
+                {!sel.codigoIndicacao && <button className="aq-btn" type="button" disabled={!!clientAction} onClick={() => void handleCodigoIndicacao()}>
+                  {clientAction === "referral-code" ? "Gerando código…" : "Gerar código"}
+                </button>}
+              </div>
+            </section>}
 
             {BE.shouldSuggestRecurrence(sel) && <section className="aq-clients-action-section" aria-labelledby="aq-clients-recurrence-title">
               <h3 id="aq-clients-recurrence-title">Sugestão de recorrência</h3>

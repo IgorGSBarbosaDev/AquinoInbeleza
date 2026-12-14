@@ -308,6 +308,8 @@ const STRINGS = {
   t4_nascimento:{ pt:"Data de nascimento", en:"Date of birth", es:"Fecha de nacimiento", fr:"Date de naissance" },
   t4_nasc_aviso:{ pt:"Usamos para mensagem de aniversário e cuidados específicos.", en:"Used for birthday greetings and tailored care.", es:"Lo usamos para felicitaciones de cumpleaños y cuidados específicos.", fr:"Utilisé pour les vœux d'anniversaire et des soins adaptés." },
   t4_email:     { pt:"E-mail", en:"E-mail", es:"Correo electrónico", fr:"E-mail" },
+  t4_indicacao: { pt:"Código de indicação (opcional)", en:"Referral code (optional)", es:"Código de referencia (opcional)", fr:"Code de parrainage (facultatif)" },
+  t4_indicacao_ajuda:{ pt:"Não tem código? Continue sem indicação.", en:"No code? Continue without a referral.", es:"¿No tienes código? Continúa sin referencia.", fr:"Pas de code ? Continuez sans parrainage." },
   t4_foto_aviso:{ pt:"Foto de perfil (opcional) — ajuda o barbeiro a te reconhecer.", en:"Profile photo (optional) — helps the barber recognize you.", es:"Foto de perfil (opcional) — ayuda al barbero a reconocerte.", fr:"Photo de profil (optionnelle) — aide le barbier à vous reconnaître." },
   t4_obs:       { pt:"Observação", en:"Note", es:"Observación", fr:"Remarque" },
   t4_opcional:  { pt:"(opcional)", en:"(optional)", es:"(opcional)", fr:"(facultatif)" },
@@ -318,6 +320,8 @@ const STRINGS = {
   err_sobrenome:{ pt:"Informe seu sobrenome.", en:"Please enter your last name.", es:"Ingresa tu apellido.", fr:"Saisissez votre nom de famille." },
   err_nasc:     { pt:"Informe uma data de nascimento válida.", en:"Enter a valid date of birth.", es:"Ingresa una fecha de nacimiento válida.", fr:"Entrez une date de naissance valide." },
   err_email:    { pt:"Informe um e-mail válido.", en:"Enter a valid e-mail.", es:"Ingresa un correo válido.", fr:"Entrez un e-mail valide." },
+  err_indicacao_invalida:{ pt:"Código inválido ou indisponível. Confira o código ou apague o campo para continuar sem indicação.", en:"This referral code is invalid or unavailable. Check it or clear the field to continue without a referral.", es:"El código no es válido o no está disponible. Revísalo o bórralo para continuar sin referencia.", fr:"Ce code est invalide ou indisponible. Vérifiez-le ou effacez-le pour continuer sans parrainage." },
+  err_indicacao_existente:{ pt:"A indicação só pode ser vinculada ao primeiro cadastro. Apague o código para continuar.", en:"A referral can only be linked to a new registration. Clear the code to continue.", es:"La referencia solo puede vincularse al primer registro. Borra el código para continuar.", fr:"Le parrainage ne peut être associé qu'à une nouvelle inscription. Effacez le code pour continuer." },
   err_foto:     { pt:"Adicione uma foto de perfil para concluir.", en:"Add a profile photo to finish.", es:"Agrega una foto de perfil para finalizar.", fr:"Ajoutez une photo de profil pour terminer." },
   // foto
   foto_add:     { pt:"Adicionar foto", en:"Add photo", es:"Agregar foto", fr:"Ajouter une photo" },
@@ -1228,6 +1232,7 @@ function Portal() {
   const [email, setEmail] = useState("");                          // Fatia A — obrigatório
   const [nascimento, setNascimento] = useState(""); // R2 — yyyy-mm-dd (formato do <input type=date>)
   const [dependentes, setDependentes] = useState([]); // [{nome, nascimento(yyyy-mm-dd)}]
+  const [codigoIndicacao, setCodigoIndicacao] = useState("");
   const [fotoUrl, setFotoUrl] = useState("");          // foto do cliente (link do Drive)
   const [enviandoFoto, setEnviandoFoto] = useState(false);
   const [paraQuem, setParaQuem] = useState(-1);        // -1 = titular; >=0 = índice do dependente
@@ -1475,6 +1480,7 @@ function Portal() {
         email: email.trim(),                                                     // Fatia A
         foto: fotoUrl,                                                            // foto do cliente
         dependentes: depsParaBackend(dependentes),                               // lista de filhos
+        codigoIndicacao: !clienteExistente && !reagendandoId ? codigoIndicacao.trim() : "",
         para: (paraQuem >= 0 && dependentes[paraQuem]) ? dependentes[paraQuem].nome : "", // p/ quem é o corte
         data: isoDate(dataSel), horario: horaSel,
         servicos: JSON.parse(selecaoServicos), barbeiroId, observacao: obs.trim(),
@@ -1483,7 +1489,14 @@ function Portal() {
       if (r && r._demo) { setResultado({ demo:true }); setStep(6); }
       else if (r && r.requiresSinal) { setResultado(r); salvarSessao(ddi, paisIso, tel); setStep(5); }
       else if (r && (r.success || r.id)) { setResultado(r); salvarSessao(ddi, paisIso, tel); carregarMeus(numeroFinal(ddi, tel)); setStep(6); }
-      else { setErro((r && r.error) || "Não foi possível concluir. Tente outro horário."); }
+      else {
+        const code = r?.code || r?.error;
+        const messages = {
+          codigo_indicacao_invalido: t("err_indicacao_invalida"),
+          indicacao_apenas_novo_cadastro: t("err_indicacao_existente"),
+        };
+        setErro(messages[code] || code || "Não foi possível concluir. Tente outro horário.");
+      }
     } catch (e) { setErro("Falha de conexão. Verifique sua internet e tente de novo."); }
     setEnviando(false);
   };
@@ -1574,7 +1587,7 @@ function Portal() {
     setStep(0); setTel(""); setDdi("55"); setPaisIso("BR"); setServSel([]); setBarbSel(null); setDataSel(null); setHoraSel(null);
     setNome(""); setSobrenome(""); setEmail(""); setNascimento(""); setObs("");
     setDependentes([]); setParaQuem(-1); setFotoUrl("");
-    setResultado(null); setClienteExistente(null); setReagendandoId(null);
+    setResultado(null); setClienteExistente(null); setReagendandoId(null); setCodigoIndicacao("");
     setMeusAgs([]); setAceito(false); setAviso(null);
   };
 
@@ -2200,6 +2213,16 @@ function Portal() {
           <div style={{fontSize:11,color:T.muted,marginTop:6}}>{t("email_lgpd")}</div>
         </div>
         <DependentesEditor deps={dependentes} setDeps={setDependentes} />
+        {!clienteExistente && !reagendandoId && <div style={{marginTop:14}}>
+          <label htmlFor="aq-booking-referral-code" style={{fontSize:13,fontWeight:600,color:T.ink2}}>{t("t4_indicacao")}</label>
+          <input id="aq-booking-referral-code" value={codigoIndicacao} maxLength={15} inputMode="text"
+            autoComplete="off" autoCapitalize="characters" spellCheck={false}
+            onChange={event => { setCodigoIndicacao(event.target.value.toUpperCase().replace(/\s+/g, "")); setErro(""); }}
+            placeholder="AQ-000000000000"
+            style={{width:"100%",marginTop:8,padding:"14px 16px",fontSize:16,borderRadius:13,border:`1.5px solid ${T.line}`,background:T.card,fontFamily:T.sans,outline:"none",color:T.ink}}
+            onFocus={event => event.target.style.borderColor=T.brass} onBlur={event => event.target.style.borderColor=T.line}/>
+          <div style={{fontSize:11,color:T.muted,marginTop:6}}>{t("t4_indicacao_ajuda")}</div>
+        </div>}
         <div style={{marginTop:14}}>
           <label style={{fontSize:13,fontWeight:600,color:T.ink2}}>{t("t4_obs")} <span style={{color:T.muted,fontWeight:400}}>{t("t4_opcional")}</span></label>
           <input value={obs} onChange={(e)=>setObs(e.target.value)} placeholder={t("t4_obs_ph")}
