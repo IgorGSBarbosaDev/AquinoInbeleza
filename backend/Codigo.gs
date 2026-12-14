@@ -32,7 +32,7 @@ var HEADERS = {
   AGENDAMENTOS: ['ID','Nome','NomeAbreviado','Telefone','ClienteID','Servico','Duracao','Data','Horario','Preco','Status','CriadoEm','SinalStatus','Barbeiro','Para','Observacao','HistoricoPresenca','BarbeiroID'],
   FINANCEIRO:   ['Data','Tipo','Categoria','Descricao','Valor','Profissional','AgendamentoID','FormaPagamento','Status'],
   SERVICOS:     ['ID','Nome','Preco','Duracao','Ativo'],
-  FEEDBACKS:    ['Timestamp','ClienteID','Telefone','AgendamentoID','Nota','Comentario'],
+  FEEDBACKS:    ['Timestamp','ClienteID','Telefone','AgendamentoID','Nota','Comentario','ResultadoSorteio'],
   FILA_ESPERA:  ['ID','ClienteID','Telefone','Nome','Servico','DataDesejada','HorarioDesejado','FlexibilidadeData','Status','NotificadoEm','ExpiraEm','CriadoEm'],
   // Fila de reenvio (SEÇÃO 39 — robustez): mensagens que falharam após retry
   PENDENTES:    ['ID','Timestamp','Tipo','Destino','Conteudo','Tentativas','UltimoErro','Status'],
@@ -42,8 +42,8 @@ var HEADERS = {
   WA_EVENTOS:   ['ChaveEvento','RecebidoEm'],
   // ERP (v6): caixa, comandas e cupons
   CAIXA:        ['ID','AbertoEm','FechadoEm','ValorAbertura','ValorFechamento','TotalVendas','Sangrias','Status','Operador'],
-  COMANDAS:     ['ID','CaixaID','ClienteID','Nome','Itens','Desconto','Total','FormaPagamento','Status','AbertaEm','FechadaEm','CupomMarco'],
-  CUPONS:       ['Codigo','Tipo','Valor','Validade','UsoMax','UsoCount','Ativo','CriadoEm'],
+  COMANDAS:     ['ID','CaixaID','ClienteID','Nome','Itens','Desconto','Total','FormaPagamento','Status','AbertaEm','FechadaEm','CupomMarco','CupomSorteio'],
+  CUPONS:       ['Codigo','Tipo','Valor','Validade','UsoMax','UsoCount','Ativo','CriadoEm','ParticipacaoSorteio'],
   PONTOS:       ['Timestamp','ClienteID','Delta','Saldo','Motivo'],
   BLOQUEIOS:    ['ID','DataIni','DataFim','HoraIni','HoraFim','Tipo','Motivo','CriadoEm'],
 };
@@ -56,11 +56,12 @@ var MP_ = { ID:0, TS:1, TIPO:2, DESTINO:3, CONTEUDO:4, TENTATIVAS:5, ERRO:6, STA
 var STATUS = { CONFIRMADO:'confirmado', PRESENCA:'presenca_confirmada', CANCELADO:'cancelado', FALTOU:'faltou', REALIZADO:'realizado', AGUARDANDO:'aguardando_sinal' };
 var AG_SINAL = 12; // coluna 13 (append-only) — SinalStatus: ''|pendente|pago|dispensado
 var FE = { ID:0, CLI_ID:1, TEL:2, NOME:3, SERV:4, DATA:5, HORA:6, FLEX:7, STATUS:8, NOTIF:9, EXPIRA:10, CRIADO:11 };
+var FB = { CLI_ID:1, TEL:2, AG_ID:3, NOTA:4, RESULTADO_SORTEIO:6 };
 var FILA_STATUS = { AGUARDANDO:'aguardando', NOTIFICADO:'notificado', CONVERTIDO:'convertido', EXPIRADO:'expirado', RECUSOU:'recusou' };
 // ERP (v6) — índices de coluna
 var CX = { ID:0, ABERTO:1, FECHADO:2, V_ABRE:3, V_FECHA:4, TOTAL:5, SANGRIAS:6, STATUS:7, OPERADOR:8 };
-var CM = { ID:0, CAIXA:1, CLI_ID:2, NOME:3, ITENS:4, DESCONTO:5, TOTAL:6, PAGAMENTO:7, STATUS:8, ABERTA:9, FECHADA:10, CUPOM_MARCO:11 };
-var CP = { CODIGO:0, TIPO:1, VALOR:2, VALIDADE:3, USO_MAX:4, USO_COUNT:5, ATIVO:6, CRIADO:7 };
+var CM = { ID:0, CAIXA:1, CLI_ID:2, NOME:3, ITENS:4, DESCONTO:5, TOTAL:6, PAGAMENTO:7, STATUS:8, ABERTA:9, FECHADA:10, CUPOM_MARCO:11, CUPOM_SORTEIO:12 };
+var CP = { CODIGO:0, TIPO:1, VALOR:2, VALIDADE:3, USO_MAX:4, USO_COUNT:5, ATIVO:6, CRIADO:7, PARTICIPACAO:8 };
 var BL = { ID:0, DATA_INI:1, DATA_FIM:2, HORA_INI:3, HORA_FIM:4, TIPO:5, MOTIVO:6, CRIADO:7 };
 
 var PROP = {
@@ -452,8 +453,9 @@ function doPost(e) {
 
     // 1) Webhook Meta (mensagens recebidas) — valida HMAC antes de processar
     if (body && body.object === 'whatsapp_business_account') {
-      if (!validarAssinaturaMeta_(e)) return ContentService.createTextOutput(''); // spoofing → silêncio
-      processarWebhook_(body);
+      var assinatura = validarAssinaturaMeta_(e);
+      if (!assinatura) return ContentService.createTextOutput('');
+      processarWebhook_(body, assinatura === 'verificada');
       return ContentService.createTextOutput(''); // 200 vazio p/ a Meta
     }
 
@@ -580,13 +582,12 @@ function timingSafeEqual_(a, b) {
 function validarAssinaturaMeta_(e) {
   var secret = getSecret_(PROP.META_APP_SECRET);
   var estrito = /^(1|true|sim)$/i.test(getSecret_(PROP.HMAC_OBRIGATORIO));
-  if (!secret) return !estrito; // sem secret: só bloqueia no modo estrito
   var assinada = (e && e.parameter && e.parameter.sig) ? e.parameter.sig : '';
-  if (!assinada) return !estrito; // header indisponível no GAS sem proxy — ver nota acima
+  if (!secret || !assinada) return estrito ? null : 'sem_assinatura';
   var raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '';
   var bytes = Utilities.computeHmacSha256Signature(raw, secret);
   var hex = bytes.map(function(b){ var v=(b<0?b+256:b).toString(16); return v.length===1?'0'+v:v; }).join('');
-  return timingSafeEqual_('sha256=' + hex, assinada);
+  return timingSafeEqual_('sha256=' + hex, assinada) ? 'verificada' : null;
 }
 
 // rate limit 15 req/min por identificador (CacheService)
@@ -1648,7 +1649,7 @@ function actionCaixaFechar_(b) {
 
 // COMANDA ─────────────────────────────────────────────────────────────────────
 function mapComanda_(r) {
-  return { id:r[CM.ID], clienteId:r[CM.CLI_ID]||'', nome:r[CM.NOME], itens:parseJSON_(r[CM.ITENS], []), desconto:Number(r[CM.DESCONTO])||0, total:Number(r[CM.TOTAL])||0, formaPagamento:r[CM.PAGAMENTO]||'', status:r[CM.STATUS] };
+  return { id:r[CM.ID], clienteId:r[CM.CLI_ID]||'', nome:r[CM.NOME], itens:parseJSON_(r[CM.ITENS], []), desconto:Number(r[CM.DESCONTO])||0, total:Number(r[CM.TOTAL])||0, formaPagamento:r[CM.PAGAMENTO]||'', status:r[CM.STATUS], cupomSorteio:r[CM.CUPOM_SORTEIO]||'' };
 }
 function comandaTotal_(itens, desconto) {
   var bruto = (itens||[]).reduce(function(s,it){ return s + (Number(it.preco)||0) * (Number(it.qtd)||1); }, 0);
@@ -1691,16 +1692,25 @@ function actionComandaFecharComLock_(b) {
   var pgto = b.fiado ? 'fiado' : (b.formaPagamento && typeof b.formaPagamento === 'object')
     ? JSON.stringify(b.formaPagamento) : String(b.formaPagamento||'dinheiro');
   var codigo = String(b.cupom || '').trim().toUpperCase();
-  if (ehCupomMarco_(codigo)) {
-    var validacao = actionCupomValidar_({ codigo:codigo, comandaId:b.id, total:comandaTotal_(itens, 0) });
-    if (!validacao.success) return validacao;
+  var marco = ehCupomMarco_(codigo);
+  var cupom = codigo && findRow_(SHEETS.CUPONS, CP.CODIGO, codigo);
+  var sorteio = cupom ? !!cupom.obj[CP.PARTICIPACAO] : ehCodigoSorteio_(codigo);
+  if (marco || sorteio) {
+    var validacao = validarCupom_(cupom, codigo, r, comandaTotal_(itens, 0));
+    if (!validacao.success) return Object.assign(validacao, { reaplicarCupom:true });
     total = Math.round(comandaTotal_(itens, validacao.desconto) * 100) / 100;
-    if (!(validacao.desconto > 0) || Number(b.descontoMarco) !== validacao.desconto || Number(b.totalMarco) !== total)
-      return { success:false, error:'Reaplique o cupom e confira os pagamentos antes de fechar a comanda' };
+    var descontoConfirmado = Number(sorteio ? b.descontoSorteio : b.descontoMarco);
+    var totalConfirmado = Number(sorteio ? b.totalSorteio : b.totalMarco);
+    if (!(validacao.desconto > 0) || descontoConfirmado !== validacao.desconto || totalConfirmado !== total)
+      return { success:false, reaplicarCupom:true, error:'Reaplique o cupom e confira os pagamentos antes de fechar a comanda' };
     var sh = sheet_(SHEETS.COMANDAS);
-    garantirColuna_(sh, CM.CUPOM_MARCO, HEADERS.COMANDAS[CM.CUPOM_MARCO]);
-    sh.getRange(r.rowIndex, CM.DESCONTO + 1, 1, CM.CUPOM_MARCO - CM.DESCONTO + 1)
-      .setValues([[validacao.desconto, total, pgto, 'fechada', r.obj[CM.ABERTA], nowISO_(), codigo]]);
+    var coluna = sorteio ? CM.CUPOM_SORTEIO : CM.CUPOM_MARCO;
+    if (sorteio) garantirColuna_(sh, CM.CUPOM_MARCO, HEADERS.COMANDAS[CM.CUPOM_MARCO]);
+    garantirColuna_(sh, coluna, HEADERS.COMANDAS[coluna]);
+    var fechamento = [validacao.desconto, total, pgto, 'fechada', r.obj[CM.ABERTA], nowISO_(),
+      marco ? codigo : (r.obj[CM.CUPOM_MARCO] || '')];
+    if (sorteio) fechamento.push(codigo);
+    sh.getRange(r.rowIndex, CM.DESCONTO + 1, 1, fechamento.length).setValues([fechamento]);
   } else {
     setCell_(SHEETS.COMANDAS, r.rowIndex, CM.PAGAMENTO, pgto);
     setCell_(SHEETS.COMANDAS, r.rowIndex, CM.STATUS, 'fechada');
@@ -1723,10 +1733,10 @@ function actionComandaFecharComLock_(b) {
   } catch (e) { logErro_('estoque_baixa', e); }
   var pontosGanhos = 0;
   if (r.obj[CM.CLI_ID] && total > 0 && !b.fiado) { pontosGanhos = Math.floor(total); addPontos_(r.obj[CM.CLI_ID], pontosGanhos, 'Comanda ' + r.obj[CM.ID]); } // 1 ponto por R$1 (no fiado, credita ao quitar)
-  if (codigo && !ehCupomMarco_(codigo)) incrementarUsoCupom_(codigo); // A2
+  if (codigo && !marco && !sorteio) incrementarUsoCupom_(codigo); // A2
   registrarMetrica_('comanda_fechada', total, { comandaId:r.obj[CM.ID], itens:itens.length, fiado:!!b.fiado, gorjeta:gorjeta });
   var result = { success:true, total:total, pontosGanhos:pontosGanhos, fiado:!!b.fiado, gorjeta:gorjeta };
-  if (ehCupomMarco_(codigo)) {
+  if (marco) {
     SpreadsheetApp.flush();
     result.clienteId = r.obj[CM.CLI_ID];
     result.marcosFidelidade = progressoMarcos_(result.clienteId, dadosMarcos_(getAgendamentos_()));
@@ -1781,8 +1791,8 @@ function actionComandaListar_() {
 function actionCupomListar_() {
   var cupons = cuponsComResgates_(getRowsData_(SHEETS.COMANDAS));
   return { success:true, cupons: Object.keys(cupons).map(function(codigo){ var r = cupons[codigo]; return {
-    codigo:r[CP.CODIGO], tipo:r[CP.TIPO], valor:Number(r[CP.VALOR])||0, validade:String(r[CP.VALIDADE]||''),
-    usoMax:Number(r[CP.USO_MAX])||0, usoCount:Number(r[CP.USO_COUNT])||0, ativo:ehVerdadeiro_(r[CP.ATIVO]) };
+    codigo:r[CP.CODIGO], tipo:r[CP.TIPO], valor:Number(r[CP.VALOR])||0, validade:diaFinanceiro_(r[CP.VALIDADE], tz_()),
+    usoMax:Number(r[CP.USO_MAX])||0, usoCount:Number(r[CP.USO_COUNT])||0, ativo:ehVerdadeiro_(r[CP.ATIVO]), sorteio:!!r[CP.PARTICIPACAO] };
   }) };
 }
 function actionCupomSalvar_(b) {
@@ -1791,6 +1801,8 @@ function actionCupomSalvar_(b) {
 function actionCupomSalvarComLock_(b) {
   var cod = String(b.codigo||'').trim().toUpperCase(); if (!cod) return { success:false, error:'Código vazio' };
   var r = findRow_(SHEETS.CUPONS, CP.CODIGO, cod);
+  if (r ? r.obj[CP.PARTICIPACAO] : ehCodigoSorteio_(cod))
+    return { success:false, error:'Este código é reservado para cupons emitidos pelo sorteio' };
   var tipo = (b.tipo === 'fixo') ? 'fixo' : 'percent';
   var valor = Number(b.valor)||0;
   var validade = String(b.validade||'').slice(0,10);
@@ -1808,12 +1820,31 @@ function actionCupomSalvarComLock_(b) {
 function actionCupomValidar_(b) {
   var cod = String(b.codigo||'').trim().toUpperCase();
   var r = findRow_(SHEETS.CUPONS, CP.CODIGO, cod);
+  var comanda = r && (r.obj[CP.PARTICIPACAO] || ehCupomMarco_(cod)) && b.comandaId
+    ? findRow_(SHEETS.COMANDAS, CM.ID, b.comandaId) : null;
+  return validarCupom_(r, cod, comanda, Number(b.total)||0);
+}
+
+function validarCupom_(r, cod, comanda, total) {
   if (!r) return { success:false, error:'Cupom não encontrado' };
-  var o = r.obj;
-  if (ehCupomMarco_(cod)) {
-    var comanda = b.comandaId && findRow_(SHEETS.COMANDAS, CM.ID, b.comandaId);
+  var o = r.obj, marco = ehCupomMarco_(cod), sorteio = !!o[CP.PARTICIPACAO], premio = '';
+  if (marco || sorteio) {
     if (!comanda || comanda.obj[CM.STATUS] !== 'aberta' || !comanda.obj[CM.CLI_ID])
       return { success:false, error:'Vincule uma comanda aberta ao cliente para usar este cupom' };
+  }
+  if (sorteio) {
+    var participacao = findRow_(SHEETS.FEEDBACKS, FB.AG_ID, o[CP.PARTICIPACAO]);
+    var resultado = participacao && parseJSON_(participacao.obj[FB.RESULTADO_SORTEIO], null);
+    if (!resultado || !resultado.cupom) return { success:false, error:'Participação do sorteio indisponível' };
+    if (String(participacao.obj[FB.CLI_ID]) !== String(comanda.obj[CM.CLI_ID]))
+      return { success:false, error:'Este cupom pertence a outro cliente' };
+    if (Number(o[CP.USO_COUNT]) > 0 || getRowsData_(SHEETS.COMANDAS).some(function(c) {
+      return c[CM.STATUS] === 'fechada' && c[CM.CUPOM_SORTEIO] === cod;
+    })) return { success:false, error:'Cupom já usado' };
+    premio = resultado.nome;
+    total = Math.round(total * 100) / 100;
+  }
+  if (marco) {
     var dados = dadosMarcos_(getAgendamentos_());
     var recompensa = progressoMarcos_(comanda.obj[CM.CLI_ID], dados).recompensas.find(function(m){ return m.codigo === cod; });
     if (!recompensa || recompensa.status !== 'disponivel')
@@ -1822,13 +1853,15 @@ function actionCupomValidar_(b) {
   }
   if (!ehVerdadeiro_(o[CP.ATIVO])) return { success:false, error:'Cupom inativo' };
   var validade = o[CP.VALIDADE] ? diaFinanceiro_(o[CP.VALIDADE], tz_()) : '';
+  if (sorteio && !validade) return { success:false, error:'Cupom sem validade cadastrada' };
   if (validade && validade < hojeISO_()) return { success:false, error:'Cupom vencido' };
   var usoMax = Number(o[CP.USO_MAX])||0, usoCount = Number(o[CP.USO_COUNT])||0;
   if (usoMax > 0 && usoCount >= usoMax) return { success:false, error:'Cupom esgotado' };
-  var total = Number(b.total)||0;
   var desconto = (o[CP.TIPO] === 'percent') ? Math.round(total * (Number(o[CP.VALOR])||0)) / 100 : (Number(o[CP.VALOR])||0);
   desconto = Math.min(desconto, total);
-  return { success:true, codigo:cod, marco:ehCupomMarco_(cod), tipo:o[CP.TIPO], valor:Number(o[CP.VALOR])||0, desconto:desconto };
+  if (sorteio && (!Number.isFinite(desconto) || desconto <= 0))
+    return { success:false, error:'Inclua itens com valor suficiente para aplicar o cupom' };
+  return { success:true, codigo:cod, marco:marco, sorteio:sorteio, premio:premio, tipo:o[CP.TIPO], valor:Number(o[CP.VALOR])||0, desconto:desconto };
 }
 
 // PONTOS (v7) — saldo na coluna CLI.PONTOS + histórico append-only no sheet Pontos
@@ -2225,6 +2258,12 @@ function actionSalvarConfig_(b) {
   var cfg = b.config;
   if (typeof cfg === 'string') { try { cfg = JSON.parse(cfg); } catch (e) {} }
   if (!cfg || typeof cfg !== 'object') return { success:false, error:'config_invalida' };
+  var premios = cfg.sorteio && cfg.sorteio.premios;
+  if (Array.isArray(premios) && premios.some(function(p) {
+    return p && p.cupom != null && (!String(p.nome || '').trim() || !regraCupomSorteio_(p.cupom, hojeISO_()));
+  })) return { success:false, error:'cupom_sorteio_invalido' };
+  if (sorteioComCupomAtivo_(cfg.sorteio) && !getSecret_(PROP.META_APP_SECRET))
+    return { success:false, error:'sorteio_webhook_sem_assinatura' };
 
   // Shape LEGADO do front real v6: { diasBloqueados:[0..6], horaInicio:8, horaFim:19, intervaloDias:15 }
   var ehLegado = (cfg.horarios === undefined && cfg.servicos === undefined &&
@@ -2321,7 +2360,7 @@ function actionBarbeiroDelete_(b) {
 
 // ─── WEBHOOK / BOT (esqueleto fiel ao master — integrações marcadas) ────────
 // Roteia a mensagem recebida pela máquina de estados (PARTE 7/8).
-function processarWebhook_(body) {
+function processarWebhook_(body, assinaturaVerificada) {
   try {
     var entries = body && Array.isArray(body.entry) ? body.entry : [];
     entries.forEach(function(entry){
@@ -2333,7 +2372,7 @@ function processarWebhook_(body) {
           value.message_echoes.forEach(function(ec){ if (ec.to) pausarBot_(telLimpo_(ec.to), 3); });
         }
         // A Meta pode agrupar mais de uma mensagem no mesmo webhook.
-        (value.messages || []).forEach(processarMensagemWhatsApp_);
+        (value.messages || []).forEach(function(msg) { processarMensagemWhatsApp_(msg, assinaturaVerificada); });
       });
     });
   } catch (e) { logErro_('processarWebhook', e); }
@@ -2373,7 +2412,7 @@ function acaoMenuWhatsApp_(msg) {
   return Object.prototype.hasOwnProperty.call(acoes, payload) ? acoes[payload] : '';
 }
 
-function processarMensagemWhatsApp_(msg) {
+function processarMensagemWhatsApp_(msg, assinaturaVerificada) {
   try {
     if (!msg) return;
     var from = telLimpo_(msg.from);
@@ -2409,7 +2448,7 @@ function processarMensagemWhatsApp_(msg) {
     // 1) Estados multi-etapas têm prioridade sobre palavras-chave
     if (!acaoInterativa && estado && estado.etapa === 'CONFIRMAR_CANCELAMENTO') return fluxoConfirmarCancelamento_(from, texto, estado);
     if (!acaoInterativa && estado && estado.etapa === 'ESCOLHER_CANCELAMENTO')  return fluxoEscolherCancelamento_(from, texto, estado);
-    if (!acaoInterativa && estado && estado.etapa === 'NPS')                     return fluxoNPS_(from, texto, estado);
+    if (!acaoInterativa && estado && estado.etapa === 'NPS')                     return fluxoNPS_(from, texto, estado, assinaturaVerificada);
     if (!acaoInterativa && estado && estado.etapa === 'AGUARDANDO_FILA')         return fluxoFilaEspera_(from, texto, estado);
 
     // 2) Opt-out (LGPD/Meta) — encerra comunicações promocionais
@@ -2495,40 +2534,122 @@ function fluxoConfirmarCancelamento_(from, texto, estado) {
 }
 
 // ── NPS pós-atendimento (estado setado por verificarFeedback) ───────────────
-function fluxoNPS_(from, texto, estado) {
-  var nota = parseInt(texto, 10);
-  if (isNaN(nota) || nota < 1 || nota > 5) return enviarWhatsApp_(from, 'Avalie de 1 a 5, por favor ⭐');
-  var gravado = comLockOperacao_(function() {
-    var ag = estado.agId && findRow_(SHEETS.AGENDAMENTOS, AG.ID, estado.agId);
-    var cli = findClienteByTel_(from);
-    var id = (ag && ag.obj[AG.CLI_ID]) || (cli && cli.obj[CLI.ID]) || '';
-    sheet_(SHEETS.FEEDBACKS).appendRow([ now_(), id, from, estado.agId || '', nota, '' ]);
-    return { success:true };
-  });
-  if (!gravado.success) return enviarWhatsApp_(from, 'Não consegui registrar a nota agora. Tente novamente em instantes.');
+function fluxoNPS_(from, texto, estado, assinaturaVerificada) {
+  if (!/^[1-5]$/.test(texto)) return enviarWhatsApp_(from, 'Avalie de 1 a 5, por favor ⭐');
+  var cfgNps = getConfig_();
+  var gravado;
+  try {
+    gravado = comLockOperacao_(function() {
+      return registrarAvaliacaoSorteio_(from, Number(texto), estado.agId, cfgNps.sorteio, assinaturaVerificada);
+    });
+  } catch (e) {
+    logErro_('registrarAvaliacaoSorteio', e);
+    return enviarWhatsApp_(from, 'Não consegui concluir a avaliação agora. Envie a nota novamente em instantes.');
+  }
+  if (!gravado.success) return gravado.error ? enviarWhatsApp_(from, gravado.error) : false;
+  var nota = gravado.nota;
   limparEstado_(from);
   if (nota >= 4) {
     // 4+ estrelas → encaminha para a avaliação no Google (ideia do BarberMeta). O link é o
     // campo "Avaliação no Google" do painel (barbearia.google), com fallback p/ a Script
     // Property GOOGLE_MAPS_LINK. Nota baixa (<4) NÃO vai ao Google — vira atendimento humano.
-    var cfgNps = getConfig_();
     var review = ((cfgNps.barbearia || {}).google) || getSecret_(PROP.GOOGLE_MAPS_LINK) || '';
     enviarWhatsApp_(from, review
       ? '✨ Que bom que você gostou! Sua avaliação no Google ajuda muito a AQUINO — leva 30 segundinhos: ' + review
       : 'Que bom! 💈 Muito obrigado pela preferência!');
-    // Sorteio de prêmios por avaliação (BarberMeta) — só se ligado e com prêmios cadastrados.
-    var sor = cfgNps.sorteio;
-    if (sor && sor.ativo && Array.isArray(sor.premios) && sor.premios.length) {
-      var premio = sortearPremio_(sor.premios);
-      if (premio) {
-        registrarMetrica_('premio_sorteado', 1, { premio: premio.nome, tel: mascararTel_(from) });
-        enviarWhatsApp_(from, '🎁 E tem mais: você foi sorteado(a) e ganhou *' + premio.nome + '*! Mostre esta mensagem no seu próximo atendimento para resgatar.');
-      }
+    if (gravado.premio) {
+      if (gravado.novo) registrarMetrica_('premio_sorteado', 1, { premio:gravado.premio });
+      var resgate = gravado.codigo
+        ? '\nCupom *' + gravado.codigo + '*\nVálido até ' + gravado.validade.split('-').reverse().join('/') +
+          ' para um resgate no caixa vinculado ao seu cadastro.'
+        : '\nMostre esta mensagem no seu próximo atendimento para resgatar.';
+      enviarWhatsApp_(from, '🎁 Você ganhou *' + gravado.premio + '*!' + resgate);
     }
     return true;
   }
   enviarWhatsApp_(from, 'Obrigado pelo retorno. Vamos melhorar! Um atendente vai te chamar.');
-  return enviarWhatsApp_(telLimpo_(getSecret_(PROP.SAC_NUMERO)), 'NPS baixo (' + nota + ') de ' + from + ' — verificar.');
+  if (gravado.novo) return enviarWhatsApp_(telLimpo_(getSecret_(PROP.SAC_NUMERO)), 'NPS baixo (' + nota + ') de ' + from + ' — verificar.');
+}
+
+function ehCodigoSorteio_(codigo) {
+  return /^SORTEIO-[A-F0-9]{12}$/.test(codigo);
+}
+
+function sorteioComCupomAtivo_(campanha) {
+  return campanha && campanha.ativo && Array.isArray(campanha.premios) &&
+    campanha.premios.some(function(p) { return p && p.cupom != null; });
+}
+
+function regraCupomSorteio_(cupom, hoje) {
+  if (!cupom || !Number.isSafeInteger(cupom.validadeDias) || cupom.validadeDias < 1 ||
+      !Number.isFinite(cupom.valor) || cupom.valor < 0.01 || Number(cupom.valor.toFixed(2)) !== cupom.valor ||
+      (cupom.tipo !== 'fixo' && (cupom.tipo !== 'percent' || cupom.valor > 100))) return null;
+  // Soma dias do calendário local. UTC aqui serve só para operar sobre a data, sem horários.
+  var dia = new Date(hoje + 'T00:00:00Z');
+  dia.setUTCDate(dia.getUTCDate() + cupom.validadeDias);
+  if (!Number.isFinite(dia.getTime()) || dia.getUTCFullYear() > 9999) return null;
+  return { tipo:cupom.tipo, valor:cupom.valor, validade:dia.toISOString().slice(0, 10) };
+}
+
+// A conclusão gera uma pesquisa por agendamento. O nome, o benefício e a validade
+// ficam fixos ao gravar a primeira resposta. Uma tentativa posterior completa a emissão
+// a partir desse mesmo resultado, inclusive se a configuração da campanha já mudou.
+function registrarAvaliacaoSorteio_(tel, nota, agId, campanha, assinaturaVerificada) {
+  if (!assinaturaVerificada && sorteioComCupomAtivo_(campanha)) return { success:false };
+  var registros = agId ? getAgendamentos_().filter(function(a) { return String(a[AG.ID]) === String(agId); }) : [];
+  var ag = registros.length === 1 ? registros[0] : null;
+  if (!ag || telLimpo_(ag[AG.TEL]) !== tel)
+    return { success:false, error:'Não encontrei o atendimento desta avaliação. Fale com a equipe.' };
+  var id = ag[AG.CLI_ID];
+  var anterior = findRow_(SHEETS.FEEDBACKS, FB.AG_ID, agId);
+  if (anterior && (telLimpo_(anterior.obj[FB.TEL]) !== tel || String(anterior.obj[FB.CLI_ID]) !== String(id)))
+    return { success:false, error:'Não encontrei o atendimento desta avaliação. Fale com a equipe.' };
+
+  var resultado;
+  if (anterior) {
+    nota = Number(anterior.obj[FB.NOTA]);
+    resultado = parseJSON_(anterior.obj[FB.RESULTADO_SORTEIO], null);
+    if (resultado && resultado.cupom && !assinaturaVerificada) return { success:false };
+  } else {
+    var conclusao = realizadoVerificado_(ag);
+    var premio = nota >= 4 && conclusao && !conclusao.revisao && campanha && campanha.ativo && Array.isArray(campanha.premios)
+      ? sortearPremio_(campanha.premios) : null;
+    var linha = [now_(), id, tel, agId, nota, ''];
+    var feedbacks = sheet_(SHEETS.FEEDBACKS);
+    if (premio) {
+      var cadastro = id && premio.cupom && findRow_(SHEETS.CLIENTES, CLI.ID, id);
+      resultado = { nome:String(premio.nome), cupom:cadastro ? regraCupomSorteio_(premio.cupom, hojeISO_()) : null };
+      garantirColuna_(feedbacks, FB.RESULTADO_SORTEIO, HEADERS.FEEDBACKS[FB.RESULTADO_SORTEIO]);
+      linha.push(JSON.stringify(resultado));
+    }
+    feedbacks.appendRow(linha);
+  }
+  var resposta = { success:true, nota:nota, novo:!anterior };
+  if (resultado) {
+    resposta.premio = resultado.nome;
+    if (resultado.cupom) {
+      if (!anterior) SpreadsheetApp.flush(); // Persiste a participação antes de emitir o código.
+      var cupom = emitirCupomSorteio_(agId, resultado.cupom);
+      resposta.codigo = cupom.codigo;
+      resposta.validade = resultado.cupom.validade;
+      resposta.novo = cupom.novo;
+    }
+  }
+  return resposta;
+}
+
+function emitirCupomSorteio_(participacao, regra) {
+  var cupons = getRowsData_(SHEETS.CUPONS);
+  var existente = cupons.find(function(c) { return String(c[CP.PARTICIPACAO]) === String(participacao); });
+  if (existente) return { codigo:existente[CP.CODIGO], novo:false };
+  var codigo;
+  do {
+    codigo = 'SORTEIO-' + Utilities.getUuid().replace(/-/g, '').slice(0, 12).toUpperCase();
+  } while (cupons.some(function(c) { return String(c[CP.CODIGO]).toUpperCase() === codigo; }));
+  var sh = sheet_(SHEETS.CUPONS);
+  garantirColuna_(sh, CP.PARTICIPACAO, HEADERS.CUPONS[CP.PARTICIPACAO]);
+  sh.appendRow([codigo, regra.tipo, regra.valor, regra.validade, 1, 0, '1', nowISO_(), participacao]);
+  return { codigo:codigo, novo:true };
 }
 
 // ── Textos do bot ───────────────────────────────────────────────────────────
@@ -3399,7 +3520,7 @@ function marcadoresMarcos_() {
 function cuponsComResgates_(comandas) {
   var cupons = Object.create(null), resgates = Object.create(null);
   comandas.forEach(function(c) {
-    var codigo = c[CM.CUPOM_MARCO];
+    var codigo = c[CM.CUPOM_SORTEIO] || c[CM.CUPOM_MARCO];
     if (c[CM.STATUS] === 'fechada' && codigo) resgates[codigo] = (resgates[codigo] || 0) + 1;
   });
   getRowsData_(SHEETS.CUPONS).forEach(function(c) {
