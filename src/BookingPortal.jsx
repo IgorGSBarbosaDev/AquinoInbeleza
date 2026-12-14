@@ -353,7 +353,13 @@ const STRINGS = {
   pf_idade:     { pt:"Idade", en:"Age", es:"Edad", fr:"Âge" },
   pf_dependentes:{ pt:"Dependentes", en:"Dependents", es:"Dependientes", fr:"Proches" },
   pf_fidelidade:{ pt:"Nível de fidelidade", en:"Loyalty level", es:"Nivel de fidelidad", fr:"Niveau de fidélité" },
-  pf_visitas:   { pt:"Visitas", en:"Visits", es:"Visitas", fr:"Visites" },
+  pf_visitas:   { pt:"Visitas do nível", en:"Tier visits", es:"Visitas del nivel", fr:"Visites du niveau" },
+  pf_concluidas:{ pt:"Visitas concluídas", en:"Completed visits", es:"Visitas completadas", fr:"Visites effectuées" },
+  pf_marco:     { pt:"Próximo marco", en:"Next milestone", es:"Próximo hito", fr:"Prochain palier" },
+  pf_sem_marco: { pt:"Todos alcançados", en:"All reached", es:"Todos alcanzados", fr:"Tous atteints" },
+  pf_recomp:    { pt:"Recompensas disponíveis", en:"Available rewards", es:"Recompensas disponibles", fr:"Récompenses disponibles" },
+  pf_sem_recomp:{ pt:"Nenhuma disponível", en:"None available", es:"Ninguna disponible", fr:"Aucune disponible" },
+  pf_sem_dados: { pt:"Progresso indisponível", en:"Progress unavailable", es:"Progreso no disponible", fr:"Progression indisponible" },
   pf_prox_nivel:{ pt:"Próximo nível", en:"Next level", es:"Próximo nivel", fr:"Niveau suivant" },
   pf_max:       { pt:"Máximo atingido", en:"Max reached", es:"Máximo alcanzado", fr:"Maximum atteint" },
   pf_faltam:    { pt:"faltam", en:"left", es:"faltan", fr:"restants" },
@@ -393,7 +399,7 @@ const STRINGS = {
   rs_avaliar:   { pt:"Avaliar no Google", en:"Rate on Google", es:"Valorar en Google", fr:"Noter sur Google" },
   st_confirmado:{ pt:"Confirmado", en:"Confirmed", es:"Confirmado", fr:"Confirmé" },
   st_proximo:   { pt:"Próximo", en:"Upcoming", es:"Próximo", fr:"À venir" },
-  st_realizado: { pt:"Realizado", en:"Completed", es:"Realizado", fr:"Effectué" },
+  st_pendente:  { pt:"Sem conclusão registrada", en:"Completion pending", es:"Sin finalización registrada", fr:"Fin non enregistrée" },
   ac_reagendar: { pt:"Reagendar", en:"Reschedule", es:"Reprogramar", fr:"Reporter" },
   ac_cancelar:  { pt:"Cancelar", en:"Cancel", es:"Cancelar", fr:"Annuler" },
   carregando:   { pt:"Carregando…", en:"Loading…", es:"Cargando…", fr:"Chargement…" },
@@ -716,13 +722,6 @@ const normHora = (v) => {
 // data/hora de um agendamento, já normalizadas (prioriza dataBR vinda do backend)
 const agData = (a) => normData(a && (a.dataBR || a.data));
 const agHora = (a) => normHora(a && a.horario);
-// contagem de visitas saudável (ignora valores corrompidos no cadastro)
-const visitasSeguras = (cli, fallback) => {
-  let v = Number(cli && cli.totalVisitas);
-  if (!isFinite(v) || v < 0 || v > 5000) v = Number(fallback) || 0;
-  return v;
-};
-
 // ─── DATA DE NASCIMENTO (R2) ────────────────────────────────────────────
 // Backend grava como "DD/MM/AAAA" (linha 1048 do Codigo.gs). O <input type="date">
 // trabalha com "YYYY-MM-DD". Estes dois helpers fazem a ponte sem perder formato.
@@ -856,7 +855,7 @@ const fidelidade = (visitas) => {
 };
 // v13: prefere o nível POR FREQUÊNCIA calculado no backend (janela móvel) quando disponível;
 // cai no cálculo local por visitas só no modo demonstração (sem backend).
-const fidelidadeView = (cli, localVisitas) => {
+const fidelidadeView = cli => {
   const b = cli && cli.fidelidade;
   if (b && b.nivel) {
     const ref = (Number(b.visitasJanela)||0) + (Number(b.faltamVisitas)||0);
@@ -864,7 +863,7 @@ const fidelidadeView = (cli, localVisitas) => {
       pct: b.proximoNivel ? Math.max(6, Math.min(100, Math.round(((Number(b.visitasJanela)||0)/(ref||1))*100))) : 100,
       visitas:Number(b.visitasJanela)||0, manterAte:b.manterAte||null, porFrequencia:true };
   }
-  return fidelidade(localVisitas);
+  return ENV.hasBackend ? null : fidelidade(0);
 };
 
 // ─── COMPONENTES BASE ───────────────────────────────────────────────────
@@ -1055,10 +1054,22 @@ const Linha = ({ label, valor }) => {
   const T = useT();
   return (
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",padding:"6px 0",gap:12}}>
-      <span style={{color:T.muted,fontSize:13,flexShrink:0}}>{label}</span>
+      <span style={{color:T.muted,fontSize:13,minWidth:0}}>{label}</span>
       <span style={{fontWeight:600,fontSize:14,textAlign:"right",color:T.ink}}>{valor||"—"}</span>
     </div>
   );
+};
+
+const ProgressoMarcos = ({ progresso, t }) => {
+  const T = useT();
+  const recompensas = progresso?.recompensas.filter(r => r.status === "disponivel") || [];
+  if (!progresso) return <p style={{fontSize:13,color:T.muted,margin:0}}>{t("pf_sem_dados")}</p>;
+  return <>
+    <Linha label={t("pf_concluidas")} valor={String(progresso.visitasConcluidas)}/>
+    <Linha label={t("pf_marco")} valor={progresso.proximoMarco || t("pf_sem_marco")}/>
+    <Linha label={t("pf_recomp")} valor={recompensas.length ? recompensas.map(r =>
+      r.codigo + " · " + (r.tipo === "percent" ? r.valor + "%" : money(r.valor))).join(", ") : t("pf_sem_recomp")}/>
+  </>;
 };
 
 // cartão "Inspiração do dia" — data, signo, lua, estação, comemorações e frase
@@ -1306,6 +1317,9 @@ function Portal() {
     try {
       const r = await api.meusAgendamentos(limpo);
       setMeusAgs((r && Array.isArray(r.agendamentos)) ? r.agendamentos : []);
+      if (r?.marcosFidelidade) setClienteExistente(c => c && c.clienteID === r.clienteID
+        ? { ...c, marcosFidelidade:r.marcosFidelidade }
+        : c);
     } catch (e) { setMeusAgs([]); }
     setCarregandoArea(false);
   };
@@ -1577,7 +1591,7 @@ function Portal() {
   // navegação da barra inferior
   const irPara = (destino) => {
     if (destino === 1) { setReagendandoId(null); setServSel([]); setBarbSel(null); }
-    if ((destino === HOME || destino === HIST) && tel && ENV.hasBackend) carregarMeus(numeroFinal(ddi, tel));
+    if ((destino === HOME || destino === HIST || destino === PERFIL) && tel && ENV.hasBackend) carregarMeus(numeroFinal(ddi, tel));
     setStep(destino);
   };
 
@@ -1644,7 +1658,7 @@ function Portal() {
 
   // PASSO 7 — ÁREA DO CLIENTE (cliente conhecido)
   if (step===HOME) {
-    const fid = fidelidadeView(clienteExistente, visitasSeguras(clienteExistente, meusAgs.length));
+    const fid = fidelidadeView(clienteExistente);
     return (
       <Shell onToggleTema={onToggleTema}>
         <div style={{padding:"56px 22px 4px"}}>
@@ -1696,16 +1710,21 @@ function Portal() {
         {/* fidelidade */}
         <div style={{padding:"12px 22px 0"}}>
           <div style={{background:T.card,border:`1px solid ${T.line}`,borderRadius:16,padding:"14px 16px"}}>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
-              <div style={{color:T.brass,fontSize:13,fontWeight:700}}>✦ Nível {fid.nivel}</div>
-              <div style={{color:T.muted,fontSize:11}}>{fid.visitas} visita{fid.visitas===1?"":"s"}</div>
-            </div>
-            <div style={{height:5,background:T.line,borderRadius:3,overflow:"hidden"}}>
-              <div style={{width:`${fid.pct}%`,height:"100%",background:T.brass,transition:"width .4s"}}/>
-            </div>
-            <div style={{color:T.muted,fontSize:11,marginTop:6}}>
-              {fid.prox ? `${fid.faltam} visita${fid.faltam===1?"":"s"} para ${fid.prox} ✦` : "Nível máximo alcançado ✦"}
-              {fid.porFrequencia && fid.manterAte ? ` · volte até ${fid.manterAte} pra manter` : ""}
+            {fid && <>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+                <div style={{color:T.brass,fontSize:13,fontWeight:700}}>✦ Nível {fid.nivel}</div>
+                <div style={{color:T.muted,fontSize:11}}>{fid.visitas} · {t("pf_visitas")}</div>
+              </div>
+              <div style={{height:5,background:T.line,borderRadius:3,overflow:"hidden"}}>
+                <div style={{width:`${fid.pct}%`,height:"100%",background:T.brass,transition:"width .4s"}}/>
+              </div>
+              <div style={{color:T.muted,fontSize:11,marginTop:6}}>
+                {fid.prox ? `${fid.faltam} visita${fid.faltam===1?"":"s"} para ${fid.prox} ✦` : "Nível máximo alcançado ✦"}
+                {fid.porFrequencia && fid.manterAte ? ` · volte até ${fid.manterAte} pra manter` : ""}
+              </div>
+            </>}
+            <div style={fid ? {borderTop:`1px solid ${T.line}`,marginTop:12,paddingTop:8} : undefined}>
+              <ProgressoMarcos progresso={clienteExistente?.marcosFidelidade} t={t}/>
             </div>
           </div>
         </div>
@@ -1796,7 +1815,7 @@ function Portal() {
                 </div>
                 <div style={{display:"flex",alignItems:"center",gap:10}}>
                   <span style={{color:T.muted,fontSize:13,fontWeight:600}}>{money(a.preco)}</span>
-                  <span style={{fontSize:10,fontWeight:700,padding:"3px 8px",borderRadius:99,background:futuro?T.brassTint:T.line,color:futuro?T.brass:T.muted}}>{futuro?t("st_proximo"):t("st_realizado")}</span>
+                  <span style={{fontSize:10,fontWeight:700,padding:"3px 8px",borderRadius:99,background:futuro?T.brassTint:T.line,color:futuro?T.brass:T.muted}}>{futuro?t("st_proximo"):t("st_pendente")}</span>
                 </div>
               </div>
             );
@@ -1810,7 +1829,7 @@ function Portal() {
 
   // PASSO 9 — PERFIL
   if (step===PERFIL) {
-    const fid = fidelidadeView(clienteExistente, visitasSeguras(clienteExistente, meusAgs.length));
+    const fid = fidelidadeView(clienteExistente);
     const inic = (primeiroNome(clienteExistente?.nome)[0] || "?").toUpperCase();
     return (
       <Shell onToggleTema={onToggleTema}>
@@ -1861,9 +1880,14 @@ function Portal() {
           )}
 
           <div style={{background:T.card,border:`1px solid ${T.line}`,borderRadius:16,padding:"16px 18px",marginTop:12}}>
-            <Linha label={t("pf_fidelidade")} valor={`✦ ${fid.nivel}`}/>
-            <Linha label={t("pf_visitas")} valor={`${fid.visitas}`}/>
-            <Linha label={t("pf_prox_nivel")} valor={fid.prox ? `${fid.prox} (${t("pf_faltam")} ${fid.faltam})` : t("pf_max")}/>
+            {fid && <>
+              <Linha label={t("pf_fidelidade")} valor={`✦ ${fid.nivel}`}/>
+              <Linha label={t("pf_visitas")} valor={`${fid.visitas}`}/>
+              <Linha label={t("pf_prox_nivel")} valor={fid.prox ? `${fid.prox} (${t("pf_faltam")} ${fid.faltam})` : t("pf_max")}/>
+            </>}
+            <div style={fid ? {borderTop:`1px solid ${T.line}`,marginTop:8,paddingTop:8} : undefined}>
+              <ProgressoMarcos progresso={clienteExistente?.marcosFidelidade} t={t}/>
+            </div>
           </div>
           <div style={{marginTop:18}}>
             <button onClick={resetTudo} className="aq-btn" style={{width:"100%",padding:"14px",borderRadius:12,border:`1.5px solid ${T.line}`,background:"transparent",color:T.muted,fontWeight:600,fontSize:14,cursor:"pointer",fontFamily:T.sans}}>{t("pf_sair")}</button>

@@ -127,3 +127,44 @@ esse fuso na planilha para manter as datas de calendário consistentes.
 
 > Nada inventado: o que resta é exatamente o que o master marca como
 > integração externa / V2. O site + CRM + segurança + bot estão completos e fiéis.
+
+### Marcos por atendimento concluído (AQ-V2-11)
+
+- Na **Agenda**, use **Concluir** depois do fim do horário reservado. A confirmação
+  de presença da reserva continua sendo uma intenção de comparecer. O NPS parte
+  da conclusão feita no painel. Revisões com evidência ficam fora do envio do NPS.
+- **Fidelização → Marcos por cliente** e o portal usam o mesmo total de conclusões
+  verificadas. O próximo marco é a 5ª, a 10ª ou a 20ª visita. Esse total é
+  independente de `TotalAgendamentos`, do nível por frequência e dos pontos.
+- No **Caixa**, configure os códigos `FIEL5`, `OURO10` e `VIP20` com os benefícios
+  aprovados. O portal lista os cupons ativos, válidos e com uso disponível para
+  aquele cliente. A comanda deve estar vinculada ao cadastro. O fechamento
+  revalida a elegibilidade e grava o código junto com o fechamento. Cada código
+  pode ser resgatado uma vez por cliente.
+
+#### Reconciliação e correções
+
+1. Revise o histórico com evidência de atendimento, como comanda identificada ou
+   registro operacional. O gatilho antigo promovia reservas a `realizado` pelo
+   horário. As linhas legadas ficam fora dos marcos até revisão individual.
+   Resolva IDs duplicados antes de revisar os atendimentos correspondentes.
+2. Em **Marcos por cliente**, informe o ID do agendamento, o resultado e a
+   referência da evidência. Evite registrar dados pessoais no motivo. A revisão
+   preserva a sequência de estados, os motivos e as datas em `HistoricoPresenca`
+   (coluna Q de Agendamentos). A coluna `CupomMarco` (L de Comandas) guarda o
+   resgate. As colunas são adicionadas ao primeiro uso. Em uma instalação
+   existente, preserve as abas e confira se essas posições estão livres.
+3. A implementação local recalcula o saldo de visitas após a correção e suspende
+   recompensas ainda sem uso quando o total cai abaixo do marco. Uma conquista
+   posterior pode reativar esse mesmo direito se ele estiver sem uso. O resgate
+   anterior continua registrado e impede um segundo uso do código.
+
+**Decisões pendentes de aprovação.** Validar a regra de suspensão e reativação
+acima. Definir o tratamento comercial quando uma recompensa já usada perde a
+elegibilidade, inclusive eventual estorno ou compensação. Definir como
+honrar os cupons anunciados antes da V2. O marcador antigo `done_marco_*`
+indica que houve uma emissão, com uso individual desconhecido. Por isso, a V2
+mantém o marco correspondente em revisão até uma decisão. A implantação
+também depende da confirmação das fontes aceitas para evidência histórica.
+
+Verificação local com dados fictícios: `node --test tests/marcos-fidelidade.test.mjs`.
