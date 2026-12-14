@@ -20,7 +20,7 @@
  */
 
 // ─── PLANILHAS + SCHEMAS CANÔNICOS (PARTE 6.9 / 6.10) ──────────────────────
-var SHEETS = { CLIENTES:'Clientes', AGENDAMENTOS:'Agendamentos', FINANCEIRO:'Financeiro', SERVICOS:'Servicos', FEEDBACKS:'Feedbacks', FILA_ESPERA:'FilaEspera', PENDENTES:'MensagensPendentes', METRICAS:'Metricas', LOG:'Log', CAIXA:'Caixa', COMANDAS:'Comandas', CUPONS:'Cupons', PONTOS:'Pontos', BLOQUEIOS:'Bloqueios' };
+var SHEETS = { CLIENTES:'Clientes', AGENDAMENTOS:'Agendamentos', FINANCEIRO:'Financeiro', SERVICOS:'Servicos', FEEDBACKS:'Feedbacks', FILA_ESPERA:'FilaEspera', PENDENTES:'MensagensPendentes', METRICAS:'Metricas', LOG:'Log', CAIXA:'Caixa', COMANDAS:'Comandas', CUPONS:'Cupons', PONTOS:'Pontos', BLOQUEIOS:'Bloqueios', WA_EVENTOS:'WhatsAppEventos' };
 
 var HEADERS = {
   // Email é APPEND-ONLY no fim (col J) — não desloca os índices canônicos existentes.
@@ -39,6 +39,7 @@ var HEADERS = {
   // Observabilidade de negócio (SEÇÃO 41.4): log append-only de eventos
   METRICAS:     ['Timestamp','Tipo','Valor','Contexto'],
   LOG:          ['Timestamp','Nivel','Evento','Detalhe'],
+  WA_EVENTOS:   ['ChaveEvento','RecebidoEm'],
   // ERP (v6): caixa, comandas e cupons
   CAIXA:        ['ID','AbertoEm','FechadoEm','ValorAbertura','ValorFechamento','TotalVendas','Sangrias','Status','Operador'],
   COMANDAS:     ['ID','CaixaID','ClienteID','Nome','Itens','Desconto','Total','FormaPagamento','Status','AbertaEm','FechadaEm','CupomMarco'],
@@ -2240,50 +2241,94 @@ function actionBarbeiroDelete_(b) {
 // Roteia a mensagem recebida pela máquina de estados (PARTE 7/8).
 function processarWebhook_(body) {
   try {
-    var value = body.entry[0].changes[0].value;
+    var entries = body && Array.isArray(body.entry) ? body.entry : [];
+    entries.forEach(function(entry){
+      (entry.changes || []).forEach(function(change){
+        var value = change.value || {};
 
-    // COEXISTÊNCIA: o dono respondeu pelo app (mesmo número) → echo da Meta.
-    // Pausa o bot nessa conversa por 3h para não atropelar o atendimento humano.
-    if (value.message_echoes && value.message_echoes.length) {
-      value.message_echoes.forEach(function(ec){ if (ec.to) pausarBot_(telLimpo_(ec.to), 3); });
-      return;
-    }
+        // COEXISTÊNCIA: eco de resposta enviada pelo app → pausa a automação.
+        if (value.message_echoes && value.message_echoes.length) {
+          value.message_echoes.forEach(function(ec){ if (ec.to) pausarBot_(telLimpo_(ec.to), 3); });
+        }
+        // A Meta pode agrupar mais de uma mensagem no mesmo webhook.
+        (value.messages || []).forEach(processarMensagemWhatsApp_);
+      });
+    });
+  } catch (e) { logErro_('processarWebhook', e); }
+}
 
-    if (!value.messages || !value.messages.length) return; // status callbacks → ignora
-    var msg = value.messages[0];
+// Registra a mensagem antes da ação, sob lock, para tolerar reentregas e perda do cache.
+function reservarMensagemWhatsApp_(id) {
+  if (typeof id !== 'string' || !id) return false;
+  var chave = 'msg_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, id));
+  var lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    var sh = sheet_(SHEETS.WA_EVENTOS);
+    var linhas = sh.getLastRow() - 1;
+    if (linhas > 0 && sh.getRange(2, 1, linhas, 1).createTextFinder(chave).matchEntireCell(true).matchCase(true).findNext()) return false;
+    sh.appendRow([chave, new Date()]);
+    SpreadsheetApp.flush();
+    return true;
+  } finally { lock.releaseLock(); }
+}
+
+// Normaliza callbacks de reply buttons, listas e quick replies de templates.
+// Só payloads próprios conhecidos viram ações; conteúdo desconhecido cai no menu.
+function acaoMenuWhatsApp_(msg) {
+  var payload = '';
+  if (msg && msg.type === 'interactive' && msg.interactive) {
+    if (msg.interactive.button_reply) payload = msg.interactive.button_reply.id;
+    else if (msg.interactive.list_reply) payload = msg.interactive.list_reply.id;
+  } else if (msg && msg.type === 'button' && msg.button) {
+    payload = msg.button.payload;
+  }
+  var acoes = {
+    aqv2_menu_agendar: 'agendar',
+    aqv2_menu_consultar: 'consultar',
+    aqv2_menu_atendente: 'atendente'
+  };
+  return Object.prototype.hasOwnProperty.call(acoes, payload) ? acoes[payload] : '';
+}
+
+function processarMensagemWhatsApp_(msg) {
+  try {
+    if (!msg) return;
     var from = telLimpo_(msg.from);
-
-    // IDEMPOTÊNCIA (SEÇÃO 38): a Meta reentrega o mesmo webhook se o GAS
-    // demorar >20s. Ignora mensagem já processada (dedup por msg.id via Cache).
-    if (msg.id) {
-      var cacheW = CacheService.getScriptCache();
-      if (cacheW.get('msg_' + msg.id)) return; // já processada
-      cacheW.put('msg_' + msg.id, '1', 21600); // 6h
-    }
+    var enviadaEm = Number(msg.timestamp) * 1000;
+    var agora = Date.now();
+    if (!from || !Number.isFinite(enviadaEm) || enviadaEm > agora || agora - enviadaEm >= 86400000) return;
+    if (!reservarMensagemWhatsApp_(msg.id)) return;
 
     // Cliente interagiu → zera o controle antifadiga de sugestões.
     resetarSugestoes_(from);
 
-    // Se um humano assumiu a conversa, o bot fica em silêncio (Coexistência).
-    // "menu" ou "voltar" devolve o controle ao bot.
+    var acaoInterativa = acaoMenuWhatsApp_(msg);
+    var bruto = (msg.text && msg.text.body ? msg.text.body : '').trim();
+    var texto = acaoInterativa || bruto.toLowerCase();
+
+    // A resposta do cliente abre (ou renova) a janela de atendimento de 24h.
+    marcarMensagemRecebida_(from, enviadaEm);
+
+    // Se um humano assumiu a conversa, "menu" devolve o controle ao bot.
+    var pediuMenu = msg.type === 'text' && ['menu', 'voltar', 'bot', 'menu texto'].indexOf(texto) >= 0;
     if (botPausado_(from)) {
-      var t0 = (msg.text && msg.text.body ? msg.text.body : '').trim().toLowerCase();
-      if (t0 === 'menu' || t0 === 'voltar' || t0 === 'bot') { retomarBot_(from); }
-      else { marcarMensagemRecebida_(from); return; }
+      if (pediuMenu) retomarBot_(from);
+      else return;
     }
 
-    if (msg.type !== 'text') return enviarWhatsApp_(from, menuPrincipal_(''));
-    var bruto = (msg.text && msg.text.body ? msg.text.body : '').trim();
-    var texto = bruto.toLowerCase();
-    marcarMensagemRecebida_(from); // abre janela de 24h
+    // Mantém os fluxos existentes para entradas em texto. Se o cliente escolheu
+    // um botão, a ação de topo substitui uma etapa anterior da conversa.
+    if (acaoInterativa || pediuMenu) limparEstado_(from);
+    if (!acaoInterativa && msg.type !== 'text') return enviarMenuPrincipalWhatsApp_(from, '');
 
     var estado = getEstado_(from);
 
     // 1) Estados multi-etapas têm prioridade sobre palavras-chave
-    if (estado && estado.etapa === 'CONFIRMAR_CANCELAMENTO') return fluxoConfirmarCancelamento_(from, texto, estado);
-    if (estado && estado.etapa === 'ESCOLHER_CANCELAMENTO')  return fluxoEscolherCancelamento_(from, texto, estado);
-    if (estado && estado.etapa === 'NPS')                     return fluxoNPS_(from, texto, estado);
-    if (estado && estado.etapa === 'AGUARDANDO_FILA')         return fluxoFilaEspera_(from, texto, estado);
+    if (!acaoInterativa && estado && estado.etapa === 'CONFIRMAR_CANCELAMENTO') return fluxoConfirmarCancelamento_(from, texto, estado);
+    if (!acaoInterativa && estado && estado.etapa === 'ESCOLHER_CANCELAMENTO')  return fluxoEscolherCancelamento_(from, texto, estado);
+    if (!acaoInterativa && estado && estado.etapa === 'NPS')                     return fluxoNPS_(from, texto, estado);
+    if (!acaoInterativa && estado && estado.etapa === 'AGUARDANDO_FILA')         return fluxoFilaEspera_(from, texto, estado);
 
     // 2) Opt-out (LGPD/Meta) — encerra comunicações promocionais
     if (texto === 'sair' || texto === 'parar' || texto === 'stop' || texto === 'descadastrar') {
@@ -2315,6 +2360,9 @@ function processarWebhook_(body) {
     if (KEYWORDS.AGENDAR.indexOf(texto) > -1 || KEYWORDS.REAGENDAR.indexOf(texto) > -1 || texto === '1')
       return enviarWhatsApp_(from, 'Para agendar, é rapidinho pelo site: ' + linkAgendamento_());
 
+    if (texto === 'consultar' || texto === 'consulta' || texto === 'meus agendamentos')
+      return enviarWhatsApp_(from, meusAgendamentosTexto_(from));
+
     // 6) Opções numeradas do menu
     if (texto === '2') return enviarWhatsApp_(from, listarServicosTexto_());
     if (texto === '3') return enviarWhatsApp_(from, 'Combos e promoções 💈\n' + listarServicosTexto_() + '\nUse o site para garantir o seu: ' + linkAgendamento_());
@@ -2327,8 +2375,8 @@ function processarWebhook_(body) {
 
     // 7) Fallback / primeiro contato → menu personalizado
     var cli = findClienteByTel_(from);
-    return enviarWhatsApp_(from, menuPrincipal_(cli ? cli.obj[CLI.NOME] : ''));
-  } catch (e) { logErro_('processarWebhook', e); }
+    return enviarMenuPrincipalWhatsApp_(from, cli ? cli.obj[CLI.NOME] : '', texto === 'menu texto');
+  } catch (e) { logErro_('processarMensagemWhatsApp', e); }
 }
 
 // ── Fluxo de cancelamento (estado em CacheService, TTL 6h) ──────────────────
@@ -2404,7 +2452,40 @@ function fluxoNPS_(from, texto, estado) {
 // ── Textos do bot ───────────────────────────────────────────────────────────
 function menuPrincipal_(nome) {
   var saud = nome ? ('Olá, ' + nome + '! 👋') : 'Olá! 👋';
-  return saud + '\nBem-vindo à ' + getConfig_().barbearia.nome + '.\n\n1️⃣ Agendar horário\n2️⃣ Ver serviços\n3️⃣ Promoções e combos\n4️⃣ Meus agendamentos\n5️⃣ Falar com atendente\n6️⃣ Cancelar agendamento';
+  return saud + '\nBem-vindo à ' + getConfig_().barbearia.nome + '.\n\n1️⃣ Agendar horário\n2️⃣ Ver serviços\n3️⃣ Promoções e combos\n4️⃣ Meus agendamentos\n5️⃣ Falar com atendente\n6️⃣ Cancelar agendamento\n\nVocê também pode digitar AGENDAR, CONSULTAR ou ATENDENTE.';
+}
+function payloadMenuInterativo_(tel, nome) {
+  var saud = nome ? ('Olá, ' + nome + '!') : 'Olá!';
+  return {
+    messaging_product: 'whatsapp',
+    to: telLimpo_(tel),
+    type: 'interactive',
+    interactive: {
+      type: 'button',
+      body: { text: saud + ' Como podemos ajudar? Digite MENU TEXTO para ver todas as opções.' },
+      action: { buttons: [
+        { type: 'reply', reply: { id: 'aqv2_menu_agendar', title: 'Agendar' } },
+        { type: 'reply', reply: { id: 'aqv2_menu_consultar', title: 'Consultar' } },
+        { type: 'reply', reply: { id: 'aqv2_menu_atendente', title: 'Falar com equipe' } }
+      ] }
+    }
+  };
+}
+function enviarMenuPrincipalWhatsApp_(tel, nome, somenteTexto) {
+  if (!clienteAtivouJanela_(tel)) return false;
+  var token = getSecret_(PROP.WHATSAPP_TOKEN), phoneId = getSecret_(PROP.PHONE_NUMBER_ID);
+  if (!token || !phoneId) return false;
+
+  if (!somenteTexto) {
+    var resposta = fetchMeta_(phoneId, token, payloadMenuInterativo_(tel, nome));
+    if (resposta.ok) return true;
+    // Timeout ou falha de transporte não confirma que a Meta rejeitou a mensagem.
+    if (resposta.code !== 400 || resposta.metaCode === 131047) return false;
+    if (!clienteAtivouJanela_(tel)) return false;
+  }
+  return fetchMeta_(phoneId, token, {
+    messaging_product: 'whatsapp', to: telLimpo_(tel), type: 'text', text: { body: menuPrincipal_(nome) }
+  }).ok;
 }
 function listarServicosTexto_() {
   return getConfig_().servicos.filter(function(s){ return s.ativo !== false; })
@@ -2429,7 +2510,10 @@ function setEstado_(tel, obj) { CacheService.getScriptCache().put('estado_' + te
 function limparEstado_(tel) { CacheService.getScriptCache().remove('estado_' + tel); }
 
 // ── Janela de 24h (PARTE 9) ─────────────────────────────────────────────────
-function marcarMensagemRecebida_(tel) { CacheService.getScriptCache().put('janela_' + tel, String(Date.now()), 86400); }
+function marcarMensagemRecebida_(tel, enviadaEm) {
+  var cache = CacheService.getScriptCache(), chave = 'janela_' + tel;
+  if (enviadaEm > Number(cache.get(chave))) cache.put(chave, String(enviadaEm), 86400);
+}
 function clienteAtivouJanela_(tel) { var t = CacheService.getScriptCache().get('janela_' + tel); return !!t && (Date.now() - parseInt(t,10) < 24*3600*1000); }
 function optOut_(tel) { return props_().getProperty('optout_' + telLimpo_(tel)) === '1'; }
 // Coexistência (mesmo número app + API): pausa do bot quando humano assume
@@ -2504,7 +2588,8 @@ function fetchMeta_(phoneId, token, payload) {
     var code = resp.getResponseCode();
     if (code >= 200 && code < 300) return { ok:true, code:code };
     logErro_('fetchMeta', 'HTTP ' + code + ' · ' + resp.getContentText().substring(0,200));
-    return { ok:false, code:code };
+    var erroMeta = parseJSON_(resp.getContentText(), {}) || {};
+    return { ok:false, code:code, metaCode:Number(erroMeta.error && erroMeta.error.code) };
   } catch (e) { logErro_('fetchMeta', e); return { ok:false, code:0 }; }
 }
 
