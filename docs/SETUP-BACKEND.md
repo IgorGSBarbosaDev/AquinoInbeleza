@@ -9,7 +9,8 @@ sistema de agendamento.
     TotalAgendamentos · IntervaloDias · Nascimento · UltimoLembrete · Email · Dependentes ·
     Foto · Bloqueado · Pontos · MescladoPara
   - Agendamentos: ID · Nome · NomeAbreviado · Telefone · ClienteID · Servico ·
-    Duracao · Data · Horario · Preco · Status · CriadoEm
+    Duracao · Data · Horario · Preco · Status · CriadoEm · SinalStatus ·
+    Barbeiro · Para · Observacao · HistoricoPresenca · BarbeiroID
   - Financeiro: Data · Tipo · Categoria · Descricao · Valor · Profissional ·
     AgendamentoID · FormaPagamento · Status
 - **Respostas canônicas**: `{success,error}` / `{encontrado,...}` exatamente como
@@ -72,11 +73,38 @@ esse fuso na planilha para manter as datas de calendário consistentes.
   a data do agendamento e quitações sem data de pagamento confirmada ficam
   fora do recebido e geram um aviso de conciliação.
 
+## Preço e duração por profissional
+
+Em Configurações → Serviços & Preços, edite o serviço, escolha o profissional
+e preencha os campos individuais. Um campo em branco herda o padrão do catálogo.
+Use **Salvar no servidor** para publicar a configuração no Apps Script.
+
+O portal consulta `slots` com a data, os IDs dos serviços e o `barbeiroId`.
+O painel faz a mesma consulta autenticada via `slotsAdmin`. A resposta contém
+os horários e a cotação calculada no servidor. No portal, o desconto vigente
+para múltiplos serviços incide sobre os valores já ajustados. A gravação recalcula
+a cotação e usa a mesma regra de disponibilidade. Se a cotação mudou, é preciso
+consultar os horários novamente antes de confirmar.
+
+Reservas de profissionais diferentes podem coincidir. Bloqueios da barbearia,
+eventos externos com horário no Google Agenda e reservas sem profissional
+identificável ocupam a agenda de todos. Reservas antigas com nome reconhecível
+ocupam o horário daquele profissional. O administrador continua dispensado de
+antecedência e sinal e também escolhe os horários dentro do expediente, respeitando
+os bloqueios. Se um Google Agenda vinculado ficar indisponível, a consulta e a
+gravação informam o erro. No reagendamento, valem os valores gravados na reserva original.
+
+A versão do site e a do Apps Script precisam oferecer o mesmo contrato. A
+primeira gravação adiciona o cabeçalho `BarbeiroID` na coluna R, se livre, e
+preserva as linhas anteriores. Se a coluna R já contém dados personalizados,
+ajuste a estrutura da planilha antes de habilitar a gravação. A atualização
+dispensa `setupSheets`, que limpa as abas existentes.
+
 ## Ações implementadas
 - GET: `ping`, `getConfig`, `listarServicos`, `verificarCliente`, `slots`,
   `meusAgendamentos`, verificação de webhook (`hub.challenge`).
 - POST: `agendamento`, `cancelar`, `confirmarPresenca`, `reagendar`,
-  `enviarLembrete`, `enviarSinal`; admin: `dashboard`, `morningBriefing`,
+  `enviarLembrete`, `enviarSinal`; painel: `slotsAdmin`, `dashboard`, `morningBriefing`,
   `salvarConfig`, `servicoCreate/Update/Delete`; webhook Meta (`entry[]`).
 
 ## Menu interativo do WhatsApp (V2)
@@ -108,8 +136,8 @@ esse fuso na planilha para manter as datas de calendário consistentes.
 2. Rode `setupScriptProperties` → **altere** SITE_TOKEN e ADMIN_KEY; preencha as
    chaves da Meta (WHATSAPP_TOKEN, PHONE_NUMBER_ID, VERIFY_TOKEN, META_APP_SECRET,
    SAC_NUMERO) em Projeto → Propriedades do script.
-3. Rode `setupSheets` (cria as abas com cabeçalho canônico + seed de serviços —
-   inclui as novas `MensagensPendentes` e `Metricas`, e `Email` como col J de Clientes).
+3. Em uma planilha nova, rode `setupSheets` para criar as abas com os cabeçalhos
+   canônicos e o catálogo inicial. A rotina apaga o conteúdo das abas existentes.
 4. (Opcional) Rode `criarTriggers` para os gatilhos de tempo. Agora inclui também
    `reenviarPendentes` (a cada 30 min — fila de reenvio) e `backupSemanal`
    (segunda 3h — backup JSON no Drive, pasta `AQUINO_Backups`, retém 8).
@@ -117,7 +145,8 @@ esse fuso na planilha para manter as datas de calendário consistentes.
    ao Google Calendar — aceite. Para enviar **convite ao cliente** (`sendInvites:true`,
    SEÇÃO 32) é preciso o escopo `https://www.googleapis.com/auth/calendar`; ao ativar
    o e-mail/convite, **re-autorize** o script na primeira execução seguinte. Opcional:
-   defina `CALENDAR_ID` nas Script Properties (padrão = agenda principal).
+   defina `CALENDAR_ID` nas Script Properties. Sem esse ID, a disponibilidade usa
+   os agendamentos e bloqueios da planilha.
    - **E-mail (opcional):** o convite do Calendar já manda um e-mail ao cliente. Para um
      e-mail extra com a sua marca, defina `EMAIL_ATIVO=1` (cuidado: cota MailApp = 100/dia;
      o código pula o envio se restarem < 10). `EMAIL_DONO` recebe alerta se o token Meta expirar.

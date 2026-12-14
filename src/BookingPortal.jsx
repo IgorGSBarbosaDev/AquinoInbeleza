@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, createContext, useContext } from "react";
+import { horariosDemo, valoresServico } from "./utils/bookingTerms.js";
 import { faseLuaDe } from "./utils/moonPhase.js";
 import { signoDe } from "./utils/zodiac.js";
 import { estacaoDe } from "./utils/seasons.js";
@@ -55,12 +56,10 @@ const api = {
     const r = await fetch(ENV.GAS_URL, { method: "POST", body: JSON.stringify({ token: ENV.SITE_TOKEN, ...body }) });
     return r.json();
   },
-  listarServicos:  () => api._get({ action: "listarServicos" }),
-  listarBarbeiros: () => api._get({ action: "listarBarbeiros" }),
   getConfig:       () => api._get({ action: "getConfig" }),
   verificarCliente:(tel) => api._get({ action: "verificarCliente", tel }),
   meusAgendamentos:(tel) => api._get({ action: "meusAgendamentos", tel }),
-  slots:    (data, duracao) => api._get({ action: "slots", data, duracao }),
+  slots:    (data, params) => api._get({ action: "slots", data, ...params }),
   agendar:  (payload) => api._post({ action: "agendamento", requestId: `req_${Date.now()}_${Math.random().toString(36).slice(2,9)}`, ...payload }),
   cancelar: (agendamentoId, tel) => api._post({ action: "cancelar", agendamentoId, tel }),
   reagendar:(agendamentoId, data, hora, tel) => api._post({ action: "reagendar", agendamentoId, novoHorario: { data, hora }, tel }),
@@ -83,7 +82,6 @@ const DEMO_SERVICOS = [
   { id:12, nome:"Hidratação", preco:35, duracao:45, ativo:true },
 ];
 const DEMO_BARBEIROS = [{ id:1, nome:"Vinícius Aquino", ativo:true }];
-const DEMO_SLOTS = ["09:00","09:30","10:00","10:30","11:00","14:00","14:30","15:00","15:30","16:00","16:30","17:00"];
 
 const BARBEARIA = {
   nome: "AQUINO",
@@ -719,8 +717,8 @@ const normHora = (v) => {
   }
   return s;
 };
-// data/hora de um agendamento, já normalizadas (prioriza dataBR vinda do backend)
-const agData = (a) => normData(a && (a.dataBR || a.data));
+// Usa a data do agendamento antes do rótulo localizado.
+const agData = (a) => normData(a?.data) || normData(a?.dataBR);
 const agHora = (a) => normHora(a && a.horario);
 // ─── DATA DE NASCIMENTO (R2) ────────────────────────────────────────────
 // Backend grava como "DD/MM/AAAA" (linha 1048 do Codigo.gs). O <input type="date">
@@ -1246,8 +1244,9 @@ function Portal() {
   const [barbSel, setBarbSel] = useState(null);
   const [dataSel, setDataSel] = useState(null);
   const [horaSel, setHoraSel] = useState(null);
-  const [slots, setSlots] = useState([]);
-  const [loadingSlots, setLoadingSlots] = useState(false);
+  const [consulta, setConsulta] = useState(null);
+  const [revisao, atualizarHorarios] = useState(0);
+  const [erroCatalogo, setErroCatalogo] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [erro, setErro] = useState("");
   const [resultado, setResultado] = useState(null);
@@ -1267,20 +1266,26 @@ function Portal() {
 
   const onToggleTema = useToggleTema();
 
-  // carregar serviços + barbeiros
   useEffect(() => {
+    let ativa = true;
     (async () => {
       try {
-        const [rs, rb, rc] = await Promise.all([api.listarServicos(), api.listarBarbeiros(), api.getConfig()]);
-        const todosServ = rs && rs.servicos ? rs.servicos : DEMO_SERVICOS;
-        setServicos(todosServ.filter(s=>s.ativo!==false));
-        // VALORES.txt: serviços (*) ficam VISÍVEIS como "a consultar", sem clique
-        setServicosConsultar(todosServ.filter(s=>s.ativo===false));
-        setBarbeiros(rb && rb.barbeiros ? rb.barbeiros.filter(b=>b.ativo!==false) : DEMO_BARBEIROS);
-        if (rc && rc.config) { if (rc.config.barbearia) setBizCfg(rc.config.barbearia); if (rc.config.operacao) setBizOp(rc.config.operacao); if (rc.config.descontos) setBizDesc(rc.config.descontos); }
-      } catch (e) { setServicos(DEMO_SERVICOS); setBarbeiros(DEMO_BARBEIROS); }
+        const rc = demo ? { config:{ servicos:DEMO_SERVICOS, barbeiros:DEMO_BARBEIROS } } : await api.getConfig();
+        if (!ativa) return;
+        const cfg = rc?.config;
+        if (!Array.isArray(cfg?.servicos)) throw new Error();
+        setServicos(cfg.servicos.filter(s => s.ativo !== false));
+        setServicosConsultar(cfg.servicos.filter(s => s.ativo === false));
+        setBarbeiros((cfg.barbeiros || []).filter(b => b.ativo !== false));
+        setBizCfg(cfg.barbearia);
+        setBizOp(cfg.operacao);
+        setBizDesc(cfg.descontos);
+      } catch (e) {
+        if (ativa) setErroCatalogo("Não foi possível carregar os serviços. Atualize a página e tente novamente.");
+      }
     })();
-  }, []);
+    return () => { ativa = false; };
+  }, [demo]);
 
   // sessão de 24h: ao atualizar a página, volta logado direto na Área do Cliente
   useEffect(() => {
@@ -1377,19 +1382,38 @@ function Portal() {
     setStep(1);                   // cliente novo → agendamento
   };
 
-  // ── multi-serviço: derivados (compat — aceita array ou objeto único) ──
-  const servArr = Array.isArray(servSel) ? servSel : (servSel ? [servSel] : []);
-  const servTotalPreco = servArr.reduce((t,s)=>t+(Number(s.preco)||0),0);
-  const servTotalDur   = servArr.reduce((t,s)=>t+(Number(s.duracao)||0),0);
-  // Desconto por múltiplos serviços — ESPELHO do cálculo do servidor (o backend recalcula e é a
-  // fonte da verdade; aqui só mostramos a economia ao cliente). bizDesc vem do getConfig.
-  const _dEhVar = (s)=>/a partir de|sob consulta|consultar/i.test(String((s&&s.nome)||""));
-  const descPct = (()=>{ const dc=bizDesc||{}; if(dc.ativo===false) return 0; const eleg=(dc.excluirVariaveis!==false)?servArr.filter(s=>!_dEhVar(s)):servArr; const esc=[...(dc.escada||[])].sort((a,b)=>(Number(a.qtd)||0)-(Number(b.qtd)||0)); let p=0; esc.forEach(r=>{ if(eleg.length>=(Number(r.qtd)||0)) p=Number(r.pct)||0; }); const teto=Number(dc.teto); if(!isNaN(teto)&&teto>0) p=Math.min(p,teto); return Math.max(0,p); })();
-  const _servBaseEleg = (bizDesc&&bizDesc.excluirVariaveis!==false)?servArr.filter(s=>!_dEhVar(s)).reduce((t,s)=>t+(Number(s.preco)||0),0):servTotalPreco;
-  const servTotalComDesc = Math.round((_servBaseEleg*(100-descPct)/100 + (servTotalPreco-_servBaseEleg))*100)/100;
-  const servEconomia = Math.round((servTotalPreco-servTotalComDesc)*100)/100;
-  const mostrarDesc = (!bizDesc || bizDesc.mostrarCliente!==false) && descPct>0 && servEconomia>0;
-  const servNomes      = servArr.map(s=>s.nome).filter(Boolean).join(" + ");
+  const barbeiroId = barbSel?.id ?? "";
+  const servArr = servSel.map(s => valoresServico(s, step === 1 || reagendandoId ? "" : barbeiroId));
+  const selecaoServicos = JSON.stringify(servSel.map(s => ({ id:s.id })));
+  const dataConsulta = dataSel ? isoDate(dataSel) : "";
+  const chaveConsulta = JSON.stringify([dataConsulta, barbeiroId, selecaoServicos, reagendandoId, revisao]);
+  const resposta = consulta?.chave === chaveConsulta ? consulta : null;
+  const cotacao = step >= 3 ? resposta?.cotacao : null;
+  // A prévia nos passos de seleção usa a configuração do portal. Depois da consulta,
+  // o preço e a duração oficiais são mostrados e enviados como o aceite do cliente.
+  const precoPrevisto = servArr.reduce((t,s) => t + (Number(s.preco) || 0), 0);
+  const duracaoPrevista = servArr.reduce((t,s) => t + (Number(s.duracao) || 0), 0);
+  const _dEhVar = s => /a partir de|sob consulta|consultar/i.test(String(s.nome || ""));
+  const elegiveis = bizDesc?.excluirVariaveis !== false ? servArr.filter(s => !_dEhVar(s)) : servArr;
+  const pctPrevisto = (() => {
+    if (!bizDesc || bizDesc.ativo === false || servArr.length < 2) return 0;
+    const escada = [...(bizDesc.escada || [])].sort((a,b) => Number(a.qtd) - Number(b.qtd));
+    const pct = Number(escada.filter(r => elegiveis.length >= Number(r.qtd)).at(-1)?.pct) || 0;
+    const teto = Number(bizDesc.teto);
+    return Math.max(0, teto > 0 ? Math.min(pct, teto) : pct);
+  })();
+  const baseElegivel = elegiveis.reduce((t,s) => t + (Number(s.preco) || 0), 0);
+  const totalPrevisto = Math.round((precoPrevisto - baseElegivel * pctPrevisto / 100) * 100) / 100;
+  const servTotalPreco = cotacao?.bruto ?? precoPrevisto;
+  const reservaAceita = step === 5 || step === 6 ? resultado : null;
+  const servTotalComDesc = reservaAceita?.preco ?? cotacao?.preco ?? totalPrevisto;
+  const servTotalDur = reservaAceita?.duracao ?? cotacao?.duracao ?? duracaoPrevista;
+  const descPct = cotacao?.pct ?? pctPrevisto;
+  const servEconomia = cotacao?.economia ?? Math.round((precoPrevisto - totalPrevisto) * 100) / 100;
+  const mostrarDesc = bizDesc?.mostrarCliente !== false && descPct > 0 && servEconomia > 0;
+  const servNomes = cotacao?.servico ?? servArr.map(s => s.nome).filter(Boolean).join(" + ");
+  const slots = demo ? (dataConsulta ? horariosDemo(dataConsulta, duracaoPrevista) : []) : resposta?.slots || [];
+  const loadingSlots = !demo && !!dataConsulta && !resposta;
 
   // ── infos da barbearia: backend (editável no admin) com fallback aos valores fixos ──
   const biz = bizCfg || {};
@@ -1414,22 +1438,26 @@ function Portal() {
     return arr;
   })();
 
-  // ── Passo 3: carregar horários ──
+  const telConsulta = reagendandoId ? numeroFinal(ddi, tel) : "";
   useEffect(() => {
-    if (step!==3 || !dataSel || !servArr.length) return;
-    setLoadingSlots(true); setHoraSel(null);
-    (async () => {
-      try {
-        const r = await api.slots(isoDate(dataSel), servTotalDur);
-        const livres = (r && Array.isArray(r.slots)) ? r.slots : (demo ? DEMO_SLOTS : []);
-        setSlots(livres);
-      } catch (e) { setSlots(demo ? DEMO_SLOTS : []); }
-      setLoadingSlots(false);
-    })();
-  }, [step, dataSel, servSel]);
+    if (demo || step !== 3 || !dataConsulta) return;
+    let ativa = true;
+    const params = reagendandoId ? { agendamentoId:reagendandoId, tel:telConsulta } :
+      { barbeiroId, servicos:selecaoServicos };
+    api.slots(dataConsulta, params).then(r => {
+      if (!r?.cotacao || !Array.isArray(r.slots)) {
+        throw new Error(r?.error || "O servidor precisa da atualização de horários por profissional.");
+      }
+      if (ativa) setConsulta({ chave:chaveConsulta, slots:r.slots, cotacao:r.cotacao });
+    }).catch(e => {
+      if (ativa) setConsulta({ chave:chaveConsulta, error:e.message || "Não foi possível consultar os horários." });
+    });
+    return () => { ativa = false; };
+  }, [demo, step, chaveConsulta, dataConsulta, barbeiroId, selecaoServicos, reagendandoId, telConsulta]);
 
   // ── enviar agendamento ──
   const confirmar = async () => {
+    if (!slots.includes(horaSel) || (!demo && !cotacao)) return;
     if (!nome.trim()) { setErro(t("err_nome")); return; }
     if (!sobrenome.trim()) { setErro(t("err_sobrenome")); return; }       // Fatia A
     if (!nascValido(nascimento)) {                                              // R2 — obrigatório
@@ -1449,9 +1477,8 @@ function Portal() {
         dependentes: depsParaBackend(dependentes),                               // lista de filhos
         para: (paraQuem >= 0 && dependentes[paraQuem]) ? dependentes[paraQuem].nome : "", // p/ quem é o corte
         data: isoDate(dataSel), horario: horaSel,
-        servico: { nome: servNomes, duracao: servTotalDur, preco: servTotalPreco }, // compat: backend antigo grava 1 linha combinada
-        servicos: servArr.map(s => ({ id: s.id, nome: s.nome, duracao: s.duracao, preco: s.preco })), // id p/ o backend resolver preço/duração no config (C1)
-        barbeiro: barbSel ? barbSel.nome : "", observacao: obs.trim(),
+        servicos: JSON.parse(selecaoServicos), barbeiroId, observacao: obs.trim(),
+        cotacao: cotacao && { preco:cotacao.preco, duracao:cotacao.duracao },
       });
       if (r && r._demo) { setResultado({ demo:true }); setStep(6); }
       else if (r && r.requiresSinal) { setResultado(r); salvarSessao(ddi, paisIso, tel); setStep(5); }
@@ -1463,6 +1490,7 @@ function Portal() {
 
   // ── confirmar reagendamento (mesmo agendamento, nova data/hora) ──
   const confirmarReagendamento = async () => {
+    if (!slots.includes(horaSel)) return;
     setErro(""); setEnviando(true);
     try {
       const r = await api.reagendar(reagendandoId, isoDate(dataSel), horaSel, numeroFinal(ddi, tel));
@@ -1535,7 +1563,8 @@ function Portal() {
   // iniciar reagendamento de um agendamento
   const iniciarReagendar = (ag) => {
     setReagendandoId(ag.id);
-    setServSel([{ nome: ag.servico, duracao: ag.duracao || 60, preco: ag.preco || 0 }]);
+    setServSel([{ nome: ag.servico, duracao: ag.duracao || 45, preco: ag.preco || 0 }]);
+    setBarbSel(null); setResultado(null);
     setDataSel(null); setHoraSel(null); setErro("");
     setStep(3);
   };
@@ -1969,6 +1998,7 @@ function Portal() {
         </div>
       )}
       <div style={{padding:"10px 22px 0",fontSize:12,color:T.muted}}>{t("t1_multi_hint")}</div>
+      {erroCatalogo && <p role="alert" style={{padding:"0 22px",color:T.danger}}>{erroCatalogo}</p>}
       <div className="aq-booking-options">
         {servicos.map(sv=>{
           const sel = servArr.some(s=>s.id===sv.id);
@@ -2010,6 +2040,7 @@ function Portal() {
     <Shell step={1} total={5} onToggleTema={onToggleTema}>
       <Header titulo={t("t2_titulo")} sub={t("t2_sub")} onBack={()=>setStep(1)}/>
       <div style={{padding:"8px 22px 0",display:"flex",flexDirection:"column",gap:10}}>
+        {!barbeiros.length && <p role="status" style={{color:T.muted}}>Nenhum profissional está disponível para agendamento online.</p>}
         {barbeiros.map(b=>{
           const sel = barbSel && barbSel.id===b.id;
           const iniciais = b.nome.split(" ").map(p=>p[0]).slice(0,2).join("").toUpperCase();
@@ -2026,7 +2057,10 @@ function Portal() {
           );
         })}
       </div>
-      <Bottom comBarra><Primary onClick={()=>setStep(3)} disabled={!barbSel}>{t("continuar")}</Primary></Bottom>
+      <Bottom comBarra>
+        {barbSel && <p role="status" style={{textAlign:"center",fontSize:13,color:T.muted,margin:"0 0 8px"}}>{money(servTotalComDesc)} · {servTotalDur} min</p>}
+        <Primary onClick={() => { setHoraSel(null); setErro(""); atualizarHorarios(n => n + 1); setStep(3); }} disabled={!barbSel}>{t("continuar")}</Primary>
+      </Bottom>
       <div style={{height:80}}/>
       <BottomNav ativo={1} onNav={irPara} />
     </Shell>
@@ -2053,7 +2087,10 @@ function Portal() {
             const sel = dataSel && isoDate(dataSel)===isoDate(cell.d);
             return (
               <button type="button" key={i} className="aq-booking-date" disabled={cell.disabled} aria-pressed={Boolean(sel)}
-                aria-label={cell.d.toLocaleDateString(idioma, {dateStyle:"full"})} onClick={()=>setDataSel(cell.d)}>
+                aria-label={cell.d.toLocaleDateString(idioma, {dateStyle:"full"})} onClick={() => {
+                  setDataSel(cell.d); setHoraSel(null); setErro(""); setFilaMsg("");
+                  atualizarHorarios(n => n + 1);
+                }}>
                 {cell.d.getDate()}
               </button>
             );
@@ -2065,6 +2102,11 @@ function Portal() {
           <div style={{textAlign:"center",color:T.muted,fontSize:13,padding:"30px 0"}}>{t("t3_escolha_dia")}</div>
         ) : loadingSlots ? (
           <div style={{textAlign:"center",color:T.muted,fontSize:13,padding:"30px 0"}}>{t("t3_buscando")}</div>
+        ) : resposta?.error ? (
+          <div role="alert" style={{textAlign:"center",color:T.danger}}>
+            <p>{resposta.error}</p>
+            <button className="aq-btn" type="button" onClick={() => atualizarHorarios(n => n + 1)}>Tentar novamente</button>
+          </div>
         ) : slots.length===0 ? (
           <div style={{textAlign:"center",color:T.muted,fontSize:13,padding:"24px 0 8px"}}>
             <div>Sem horários livres neste dia.</div>
@@ -2098,9 +2140,10 @@ function Portal() {
         {erro && <div style={{color:T.danger,fontSize:13,marginTop:12,textAlign:"center"}}>{erro}</div>}
       </div>
       <Bottom comBarra={!reagendandoId}>
+        {cotacao && <p role="status" style={{textAlign:"center",fontSize:13,color:T.muted,margin:"0 0 8px"}}>{money(cotacao.preco)} · {cotacao.duracao} min</p>}
         {reagendandoId
-          ? <Primary onClick={confirmarReagendamento} disabled={!dataSel||!horaSel||enviando}>{enviando?t("t3_remarcando"):t("t3_novo_horario")}</Primary>
-          : <Primary onClick={()=>setStep(4)} disabled={!dataSel||!horaSel}>{t("continuar")}</Primary>}
+          ? <Primary onClick={confirmarReagendamento} disabled={!slots.includes(horaSel)||enviando}>{enviando?t("t3_remarcando"):t("t3_novo_horario")}</Primary>
+          : <Primary onClick={()=>setStep(4)} disabled={!slots.includes(horaSel)}>{t("continuar")}</Primary>}
       </Bottom>
       {!reagendandoId && (<>
         <div style={{height:80}}/>
@@ -2112,7 +2155,7 @@ function Portal() {
   // PASSO 4 — Dados + confirmação
   if (step===4) return (
     <Shell step={3} total={5} onToggleTema={onToggleTema}>
-      <Header titulo={t("t4_titulo")} onBack={()=>setStep(3)}/>
+      <Header titulo={t("t4_titulo")} onBack={() => { setHoraSel(null); setErro(""); atualizarHorarios(n => n + 1); setStep(3); }}/>
       <div style={{padding:"4px 22px 0"}}>
         <div style={{background:T.card,border:`1px solid ${T.line}`,borderRadius:16,padding:18}}>
           {(paraQuem>=0 && dependentes[paraQuem]) && <Linha label={t("lbl_para")} valor={dependentes[paraQuem].nome}/>}

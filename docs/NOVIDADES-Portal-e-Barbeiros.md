@@ -55,13 +55,9 @@ Os arquivos novos/alterados são:
 Depois do `git push`, o Vercel atualiza sozinho em ~30 segundos.
 
 ### No Google Apps Script
-Cole novamente o conteúdo de `apps-script-google/Codigo.gs` (tem as funções
-novas de barbeiros e a coluna Barbeiro nos agendamentos). Depois:
-1. Rode `setupSheets` de novo (adiciona a coluna "Barbeiro" na planilha — não apaga nada)
-2. Implantar → Gerenciar implantações → Editar → Nova versão → Implantar
-
-> ⚠️ Se você **já tinha agendamentos** na planilha, a coluna "Barbeiro" será
-> adicionada vazia para os antigos — sem problema, os novos já gravam o barbeiro.
+A atualização usa `backend/Codigo.gs`. Em planilhas com reservas, não execute
+`setupSheets`, pois a rotina limpa as abas existentes. Consulte a
+[estrutura de agendamentos e a atualização de BarbeiroID](SETUP-BACKEND.md#preço-e-duração-por-profissional).
 
 ---
 
