@@ -153,3 +153,33 @@
 @media (prefers-reduced-motion: reduce) {
   .aq-clients *, .aq-clients-dialog *, .aq-clients-import-dialog * { scroll-behavior: auto !important; }
 }
+
+.aq-clients-head-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.aq-client-merge-dialog { width: min(760px, calc(100% - 24px)); }
+.aq-client-merge-body { display: grid; gap: 16px; }
+.aq-client-merge-body h3 { margin: 0 0 6px; font-size: 15px; }
+.aq-client-merge-body > h3 { margin: 0; }
+.aq-client-merge-body p { margin: 0; line-height: 1.5; }
+.aq-client-merge-body code { overflow-wrap: anywhere; }
+.aq-client-merge-select { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.aq-client-merge-select label { display: grid; gap: 5px; font-weight: 600; min-width: 0; }
+.aq-client-merge-select .aq-input { min-width: 0; }
+.aq-client-merge-list { list-style: none; margin: 0; padding: 0; }
+.aq-client-merge-list > li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--aq-line); }
+.aq-client-merge-list small { display: block; color: var(--aq-muted); overflow-wrap: anywhere; }
+.aq-client-merge-body summary { cursor: pointer; }
+.aq-client-merge-comparison { min-width: 0; }
+.aq-client-merge-comparison table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.aq-client-merge-comparison th, .aq-client-merge-comparison td { padding: 8px 6px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--aq-line); overflow-wrap: anywhere; }
+.aq-client-merge-comparison th { color: var(--aq-muted); font-weight: 600; }
+.aq-client-merge-comparison :is(th, td):last-child { background: var(--aq-faint); }
+.aq-client-merge-plan { display: grid; gap: 6px; padding-inline-start: 20px; margin: 6px 0 10px; }
+.aq-client-merge-plan ul { padding-inline-start: 20px; margin-top: 4px; }
+.aq-client-merge-check { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 9px; border: 1px solid var(--aq-border); border-radius: 8px; cursor: pointer; }
+.aq-client-merge-check input { flex: none; width: 18px; height: 18px; accent-color: var(--aq-accent); }
+@media (max-width: 520px) {
+  .aq-client-merge-select { grid-template-columns: minmax(0, 1fr); }
+  .aq-client-merge-comparison table { font-size: 12px; }
+  .aq-client-merge-comparison th, .aq-client-merge-comparison td { padding: 7px 3px; }
+  .aq-client-merge-comparison th:first-child { width: 29%; hyphens: auto; }
+}
