@@ -208,6 +208,41 @@ O ensaio local usa somente memória e simula falhas antes da gravação e após 
 node --test tests/cliente-mesclagem.test.mjs
 ```
 
+## Origem dos clientes e indicação (AQ-V2-18)
+
+O cadastro registra um canal de origem e, quando há um código válido, o ID interno
+de quem indicou. A área **Clientes** mostra os totais por canal e período sem
+retornar nome, telefone ou e-mail de quem compartilhou o código. A consulta e as
+alterações exigem `ADMIN_KEY`.
+
+- O campo de código no primeiro agendamento online é opcional. Sem código, o
+  cliente entra pelo canal `portal` e conclui o cadastro normalmente. Um código
+  `AQ-XXXXXXXXXXXX` válido vincula a indicação uma vez; código inválido, bloqueado,
+  próprio ou já usado por um cadastro existente retorna uma mensagem clara. A
+  resposta nunca revela a identidade do indicador.
+- Novos clientes criados pelo painel recebem a origem `painel`; novos registros
+  adicionados por CSV recebem `importacao`. Atualizações via CSV preservam a origem
+  já registrada. Importações antigas e cadastros anteriores sem origem continuam
+  sem atribuição retroativa; o resumo mostra a contagem desses cadastros ativos à parte.
+- Códigos novos são aleatórios e únicos. O painel pode gerar um código para um
+  cadastro antigo quando ele precisar ser compartilhado. Se um cadastro for
+  mesclado, o código do arquivado continua válido e passa a apontar para o ID
+  principal; o resumo conta somente o cliente ativo.
+- Na mesclagem, uma atribuição preenchida no principal prevalece. Se o principal
+  não tiver canal ou indicador, o valor disponível do arquivado é levado para ele.
+  A linha arquivada mantém os dados anteriores para consulta administrativa.
+- Para corrigir a origem, um administrador salva o novo canal; para marcar ou
+  corrigir uma indicação, informa um código válido. A correção recebe a data atual
+  e gera uma métrica de auditoria com IDs internos, sem contatos. O resumo usa a
+  data da atribuição/correção atual; assim, corrigir uma origem pode movê-la para
+  outro período. Cadastros legados só entram em um período quando forem corrigidos.
+
+As colunas `Origem`, `IndicadorID`, `OrigemEm`, `CodigoIndicacao` e `IndicacaoEm`
+ocupam P:T na aba `Clientes`. O backend preenche esses cabeçalhos quando estão
+vazios e preserva as demais colunas; se encontrar dados ou títulos conflitantes,
+interrompe a operação para revisão manual. Não execute `setupSheets()` numa base
+com dados, pois essa rotina apaga o conteúdo das abas.
+
 ## Implementado x Pendente (espelha PARTE 19 do master)
 - ✅ Implementado aqui (núcleo + bot completo):
   - Site/API: agendar, cancelar, confirmarPresenca, slots, meusAgendamentos, CRM.
