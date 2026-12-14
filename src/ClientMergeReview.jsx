@@ -14,6 +14,7 @@ const errors = {
   estrutura_vinculos_incompativel: "Uma aba de registros vinculados está com o cabeçalho fora do formato esperado.",
   estrutura_auditoria_incompativel: "A aba de auditoria tem um cabeçalho incompatível.",
   dependentes_excedem_limite: "A lista reunida de dependentes ultrapassa o limite de uma célula da planilha.",
+  estrutura_origem_clientes_incompativel: "As colunas de origem ou indicação estão ocupadas. Revise a estrutura da planilha antes de mesclar.",
   resultado_mesclagem_incerto: "O servidor não confirmou o resultado. Use “Verificar e tentar novamente” para retomar a mesma operação.",
 };
 
@@ -28,6 +29,8 @@ const fields = [
   ["Bloqueio", c => c.bloqueado ? "Bloqueado" : "Liberado"],
   ["Pontos", c => c.pontos],
   ["Total de agendamentos", c => c.agendamentos],
+  ["Origem do cadastro", c => c.origem],
+  ["Atribuição de indicação", c => c.temIndicacao ? "Código válido associado" : "Sem indicação associada"],
   ["Último agendamento", c => c.ultimoAgendamento && c.ultimoAgendamento.split("-").reverse().join("/")],
   ["Intervalo de retorno", c => `${c.intervaloDias} dias`],
 ];
@@ -168,6 +171,7 @@ export default function ClientMergeReview({ Dialog, clientes, request, onClose, 
           <ul className="aq-client-merge-plan">
             <li><strong>Manter {preview.principal.id}.</strong> {preview.camposAlterados.length
               ? `Campos atualizados: ${preview.camposAlterados.join(", ")}.` : "Os campos do cadastro principal serão preservados."}</li>
+            <li><strong>Preservar a atribuição.</strong> A indicação do principal prevalece; se estiver vazia, a do cadastro arquivado é transferida. Códigos do arquivado continuam vinculados ao principal.</li>
             <li><strong>Migrar os vínculos de {preview.duplicado.id}.</strong>
               <ul>{Object.entries(preview.vinculos).map(([sheet, count]) => <li key={sheet}>{linkLabels[sheet]}: {count}</li>)}</ul>
             </li>
