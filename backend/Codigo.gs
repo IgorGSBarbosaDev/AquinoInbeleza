@@ -1150,11 +1150,16 @@ function estornarSinal_(b) {
     });
     var code = resp.getResponseCode();
     var data = {}; try { data = JSON.parse(resp.getContentText()); } catch(e){}
-    if (code >= 200 && code < 300 && (data.status === 'approved' || data.id)) {
+    if (code >= 200 && code < 300 && (data.status === 'approved' || (!data.status && data.id))) {
+      var valor = Number(data.amount);
+      if (valor > 0) {
+        var diaEstorno = diaFinanceiro_(data.date_created, tz_()) || hojeISO_();
+        sheet_(SHEETS.FINANCEIRO).appendRow([diaEstorno, 'saida', 'estorno_sinal', 'Estorno de sinal', valor, 'Aquino', agId, 'pix', 'pago']);
+      }
       setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG_SINAL, 'estornado');
+      registrarMetrica_('sinal_estornado', valor > 0 ? valor : 0, { agendamentoId:agId });
       var tel = telLimpo_(r.obj[AG.TEL]);
       if (tel) enviarWhatsApp_(tel, '💸 O sinal do seu agendamento de ' + r.obj[AG.SERV] + ' foi estornado. O valor volta pela mesma forma de pagamento em alguns dias úteis. Qualquer dúvida, fale com a gente.');
-      registrarMetrica_('sinal_estornado', Number(r.obj[AG.PRECO])||0, { agendamentoId:agId });
       return { success:true, refundId: data.id || '', status: data.status || 'ok' };
     }
     logErro_('estornarSinal', 'MP refund falhou: ' + code + ' ' + resp.getContentText());
@@ -1245,7 +1250,8 @@ function actionComandaFechar_(b) {
   var itens = parseJSON_(r.obj[CM.ITENS], []);
   if (!itens.length) return { success:false, error:'Comanda sem itens' };
   var total = Number(r.obj[CM.TOTAL]) || comandaTotal_(itens, r.obj[CM.DESCONTO]);
-  var pgto = (b.formaPagamento && typeof b.formaPagamento === 'object') ? JSON.stringify(b.formaPagamento) : String(b.formaPagamento||'dinheiro');
+  var pgto = b.fiado ? 'fiado' : (b.formaPagamento && typeof b.formaPagamento === 'object')
+    ? JSON.stringify(b.formaPagamento) : String(b.formaPagamento||'dinheiro');
   setCell_(SHEETS.COMANDAS, r.rowIndex, CM.PAGAMENTO, pgto);
   setCell_(SHEETS.COMANDAS, r.rowIndex, CM.STATUS, 'fechada');
   setCell_(SHEETS.COMANDAS, r.rowIndex, CM.FECHADA, nowISO_());
@@ -1277,11 +1283,25 @@ function actionFiadoListar_() {
   return { success:true, fiados:out, total: out.reduce(function(s, x){ return s + x.valor; }, 0) };
 }
 function actionFiadoQuitar_(b) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return { success:false, error:'ocupado' };
+  try {
+    var result = quitarFiado_(b);
+    SpreadsheetApp.flush();
+    return result;
+  } finally { lock.releaseLock(); }
+}
+function quitarFiado_(b) {
   var sh = ss_().getSheetByName(SHEETS.FINANCEIRO); if (!sh) return { success:false, error:'sem_financeiro' };
   var vals = sh.getDataRange().getValues();
   for (var i = 1; i < vals.length; i++) {
     if (String(vals[i][6]) === String(b.comandaId) && String(vals[i][2]) === 'fiado' && String(vals[i][8]) === 'aberto') {
-      sh.getRange(i + 1, 8).setValue(String(b.formaPagamento || 'dinheiro')); sh.getRange(i + 1, 9).setValue('pago');
+      var row = vals[i].slice(0, HEADERS.FINANCEIRO.length);
+      row[0] = hojeISO_();
+      row[2] = 'quitacao_fiado';
+      row[7] = sanitizar_(String(b.formaPagamento || 'dinheiro'));
+      row[8] = 'pago';
+      sh.getRange(i + 1, 1, 1, row.length).setValues([row]);
       registrarMetrica_('fiado_quitado', Number(vals[i][4]) || 0, { comandaId:b.comandaId }); return { success:true };
     }
   }
@@ -1529,6 +1549,7 @@ function actionMorningBriefing_() {
 // comparecimento, receita por serviço e DRE básico (ticket médio, no-show).
 function actionMetricas_(b) {
   var dias = Math.min(90, Math.max(7, parseInt(b && b.dias, 10) || 30));
+  if (b && b.visao === 'financeiro') return metricasFinanceiras_(dias);
   var ags = getAgendamentos_();
   var hoje = new Date(hojeISO_() + 'T00:00:00');
 
@@ -1600,6 +1621,131 @@ function actionMetricas_(b) {
     funil: { agendados:totalAg, comparecimentos:totalRealizado, faltas:totalFaltas, cancelamentos:totalCancel,
              taxaComparecimento:taxaComparecimento, taxaNoShow:taxaNoShow },
   };
+}
+
+function diaFinanceiro_(value, fuso) {
+  if (value instanceof Date) return Utilities.formatDate(value, fuso, 'yyyy-MM-dd');
+  var text = String(value || '');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(text)) return '';
+  var date = new Date(text);
+  return isNaN(date.getTime()) ? '' : Utilities.formatDate(date, fuso, 'yyyy-MM-dd');
+}
+
+function metricasFinanceiras_(dias) {
+  var fuso = tz_();
+  var hoje = hojeISO_();
+  var base = ss_();
+  var fusoPlanilha = base.getSpreadsheetTimeZone();
+  function ler(nome, opcional) {
+    var aba = base.getSheetByName(nome);
+    if (!aba && opcional) return [];
+    if (!aba) throw new Error('Aba financeira ausente: ' + nome);
+    return aba.getDataRange().getValues().slice(1);
+  }
+  var fin = ler(SHEETS.FINANCEIRO);
+  var comandas = ler(SHEETS.COMANDAS);
+  var agendas = ler(SHEETS.AGENDAMENTOS);
+  var caixas = ler(SHEETS.CAIXA);
+  var eventos = ler(SHEETS.METRICAS, true);
+  var mapa = Object.create(null), datas = [];
+  var fim = Date.parse(hoje + 'T00:00:00Z');
+  for (var i = dias - 1; i >= 0; i--) {
+    var data = new Date(fim - i * 86400000).toISOString().slice(0, 10);
+    datas.push(data);
+    mapa[data] = { recebido:0, saidas:0, agendaPrevista:0, fiadoAberto:0 };
+  }
+  var pendencias = 0;
+  var idsComandas = new Set(comandas.map(function(r){ return String(r[CM.ID]); }));
+  var idsFiados = new Set();
+  var quitacoes = new Map(), estornosLegados = new Map(), estornos = new Map(), sinais = new Map();
+  function centavos(valor) { return Number.isFinite(Number(valor)) ? Math.round(Number(valor) * 100) : 0; }
+  function registrar(dia, campo, valor) {
+    if (!valor) return;
+    if (!dia) pendencias++;
+    else if (mapa[dia]) mapa[dia][campo] += valor;
+  }
+  function entrada(dia, valor) {
+    registrar(dia, valor < 0 ? 'saidas' : 'recebido', Math.abs(valor));
+  }
+  eventos.forEach(function(e){
+    if (e[1] !== 'fiado_quitado' && e[1] !== 'sinal_estornado') return;
+    var contexto = parseJSON_(e[3], {});
+    var id = String(contexto.comandaId || contexto.agendamentoId || '');
+    var dia = diaFinanceiro_(e[0], fuso);
+    var destino = e[1] === 'fiado_quitado' ? quitacoes : estornosLegados;
+    if (id && dia && (!destino.has(id) || dia < destino.get(id))) destino.set(id, dia);
+  });
+  fin.forEach(function(r){
+    var id = String(r[6] || '');
+    var tipo = String(r[1]).trim().toLowerCase();
+    var categoria = String(r[2]).trim().toLowerCase();
+    var status = String(r[8]).trim().toLowerCase();
+    if (categoria === 'fiado' || categoria === 'quitacao_fiado') idsFiados.add(id);
+    if (status === 'cancelado' || status === 'cancelada' || status === 'estornado') return;
+    var dia = diaFinanceiro_(r[0], fusoPlanilha);
+    var valor = centavos(r[4]);
+    if (categoria === 'fiado' && status === 'aberto') {
+      registrar(dia, 'fiadoAberto', Math.max(0, valor));
+    } else if (categoria === 'fiado' && status === 'pago') {
+      if (quitacoes.has(id)) entrada(quitacoes.get(id), valor);
+      else pendencias++;
+    } else if (categoria === 'sinal' || (categoria === 'servico' && status === 'pendente' && String(r[3]).includes(' (sinal) — '))) {
+      if (sinais.has(id) && sinais.get(id).confirmado) return;
+      var confirmado = categoria === 'sinal' && status === 'pago';
+      sinais.set(id, { valor:valor, confirmado:confirmado });
+      if (confirmado) entrada(dia, valor);
+      else pendencias++;
+    } else if (status === 'pago' || status === 'recebido') {
+      if (categoria === 'estorno_sinal') {
+        if (estornos.has(id)) return;
+        estornos.set(id, Math.abs(valor));
+      }
+      if (tipo === 'saida' || tipo === 'saída' || tipo === 'estorno') registrar(dia, 'saidas', Math.abs(valor));
+      else if (tipo === 'entrada' && !(categoria === 'servico' && idsComandas.has(id))) entrada(dia, valor);
+    }
+  });
+  estornosLegados.forEach(function(dia, id){
+    if (estornos.has(id)) return;
+    var sinal = sinais.get(id);
+    if (sinal) {
+      estornos.set(id, Math.abs(sinal.valor));
+      registrar(dia, 'saidas', Math.abs(sinal.valor));
+    } else if (mapa[dia]) pendencias++;
+  });
+  comandas.forEach(function(r){
+    if (r[CM.STATUS] !== 'fechada' || !r[CM.PAGAMENTO] || r[CM.PAGAMENTO] === 'fiado' || idsFiados.has(String(r[CM.ID]))) return;
+    var total = Number(r[CM.TOTAL]) || comandaTotal_(parseJSON_(r[CM.ITENS], []), r[CM.DESCONTO]);
+    entrada(diaFinanceiro_(r[CM.FECHADA], fuso), centavos(total));
+  });
+  caixas.forEach(function(r){
+    var sangrias = parseJSON_(r[CX.SANGRIAS] || '[]', null);
+    if (!Array.isArray(sangrias)) throw new Error('Sangrias inválidas');
+    sangrias.forEach(function(s){
+      registrar(diaFinanceiro_(s.ts, fuso), 'saidas', Math.abs(centavos(s.valor)));
+    });
+  });
+  agendas.forEach(function(a){
+    var id = String(a[AG.ID]);
+    var sinal = sinais.get(id);
+    if (a[AG.SINAL] === 'pago' && !sinal) pendencias++;
+    if ([STATUS.CONFIRMADO, STATUS.PRESENCA, STATUS.AGUARDANDO].indexOf(a[AG.STATUS]) < 0) return;
+    var credito = sinal && a[AG.SINAL] !== 'estornado' ? Math.max(0, sinal.valor - (estornos.get(id) || 0)) : 0;
+    registrar(diaFinanceiro_(a[AG.DATA], fusoPlanilha), 'agendaPrevista', Math.max(0, centavos(a[AG.PRECO]) - credito));
+  });
+  var totais = { recebido:0, saidas:0, agendaPrevista:0, fiadoAberto:0 };
+  var serie = datas.map(function(data){
+    var dia = { data:data };
+    Object.keys(totais).forEach(function(campo){
+      totais[campo] += mapa[data][campo];
+      dia[campo] = mapa[data][campo] / 100;
+    });
+    return dia;
+  });
+  totais.saldo = totais.recebido - totais.saidas;
+  totais.previsto = totais.agendaPrevista + totais.fiadoAberto;
+  Object.keys(totais).forEach(function(campo){ totais[campo] /= 100; });
+  return { success:true, dias:dias, inicio:datas[0], fim:hoje, fuso:fuso, totais:totais, serie:serie, pendencias:pendencias };
 }
 
 function actionSalvarConfig_(b) {
@@ -2265,10 +2411,19 @@ function processarWebhookMP_(e, body) {
       var r = findRow_(SHEETS.AGENDAMENTOS, AG.ID, agId);
       if (!r) return;
       var o = r.obj;
-      if (String(o[AG_SINAL]) === 'pago') return; // já confirmado antes → não duplica
+      if (['pago', 'estornado'].indexOf(String(o[AG_SINAL])) >= 0) return;
+      var valorSinal = Number(pay.transaction_amount);
+      if (!(valorSinal > 0)) return;
+      var sinalRegistrado = getRowsData_(SHEETS.FINANCEIRO).some(function(f){
+        return f[2] === 'sinal' && String(f[6]) === String(agId) && f[8] === 'pago';
+      });
+      if (!sinalRegistrado) {
+        var diaRecebimento = diaFinanceiro_(pay.date_approved, tz_()) || hojeISO_();
+        sheet_(SHEETS.FINANCEIRO).appendRow([diaRecebimento, 'entrada', 'sinal', 'Sinal recebido', valorSinal, 'Aquino', agId, 'pix', 'pago']);
+      }
       // B2: sinal pago em ATRASO de um agendamento já CANCELADO (o sinal expirou, a fila
       // converteu outro cliente, e só então o cliente pagou o Pix antigo). NÃO reconfirma
-      // (evita dois confirmados no mesmo horário + lançamento duplicado); marca pago p/
+      // (evita dois confirmados no mesmo horário); marca pago p/
       // idempotência e avisa o dono para tratar estorno/crédito.
       if (o[AG.STATUS] === STATUS.CANCELADO) {
         setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG_SINAL, 'pago');
@@ -2279,7 +2434,6 @@ function processarWebhookMP_(e, body) {
       setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG_SINAL, 'pago');
       var emailCli = '';
       var rc = findClienteByTel_(telLimpo_(o[AG.TEL])); if (rc) emailCli = rc.obj[CLI.EMAIL] || '';
-      registrarFinanceiro_(o[AG.DATA], Number(pay.transaction_amount)||0, o[AG.SERV] + ' (sinal)', o[AG.ABREV], agId);
       criarEventoCalendar_(agId, o[AG.DATA], o[AG.HORA], Number(o[AG.DUR])||45, o[AG.NOME], o[AG.SERV], o[AG.TEL], emailCli);
       enviarConfirmacaoWhatsApp_(o[AG.TEL], o[AG.NOME], o[AG.SERV], o[AG.DATA], o[AG.HORA], Number(o[AG.DUR])||45, Number(o[AG.PRECO])||0);
       enviarEmailConfirmacao_(emailCli, o[AG.NOME], o[AG.SERV], o[AG.DATA], o[AG.HORA], Number(o[AG.DUR])||45, Number(o[AG.PRECO])||0);

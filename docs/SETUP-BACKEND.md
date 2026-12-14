@@ -37,6 +37,40 @@ sistema de agendamento.
 > O sinal só é exigido quando `COBRANCA_MODO` ≠ `desativado` e `deveExigirSinal()`
 > retorna true; o agendamento fica `aguardando_sinal` até o pagamento ser aprovado.
 
+## Financeiro V2
+
+O painel usa `metricas` com `visao: "financeiro"`, disponível para os mesmos
+perfis das métricas administrativas. Série e totais cobrem os últimos 7, 30
+ou 90 dias corridos, incluindo hoje no fuso do projeto Apps Script
+(`America/Sao_Paulo` é o fuso de referência da operação). Configure também
+esse fuso na planilha para manter as datas de calendário consistentes.
+
+- **Recebido** soma comandas pagas pela data de fechamento e valores confirmados
+  na aba Financeiro, como gorjetas, quitações de fiado e sinais Pix. O lançamento
+  de serviço gerado pela própria comanda é contado uma vez. Sinais Pix usam a
+  data de aprovação informada pelo Mercado Pago ou a data do webhook, se ausente.
+  Quando houver sinal já pago, registre na comanda o saldo cobrado no caixa para
+  que os dois recebimentos correspondam ao valor total da venda.
+- **Saídas** incluem sangrias pela data da retirada e lançamentos de saída
+  confirmados, incluindo estornos pela data da devolução. Saídas são exibidas
+  como valores positivos. Uma entrada negativa é tratada como saída. O saldo
+  da movimentação é recebido menos saídas, excluindo valores de abertura e
+  fechamento do turno. A conferência com o Caixa usa os lançamentos do turno.
+  O campo «Vendas» do Caixa soma comandas fechadas, inclusive fiado, e as
+  gorjetas e quitações ficam em lançamentos separados.
+- **Previsto a receber** soma os valores de agendamentos confirmados, com
+  presença confirmada ou aguardando sinal, pela data do atendimento e
+  descontando o sinal que continua pago. Soma também o fiado ainda em aberto
+  lançado no intervalo. A quitação sai da previsão e entra no recebido pelo
+  dia do pagamento. Cancelamentos, faltas e atendimentos já realizados saem da
+  previsão. Um cancelamento de agenda preserva a entrada de um sinal pago até
+  que haja um estorno registrado como saída.
+- **Histórico** reconhece quitações antigas pela data em `Metricas`. Para
+  estornos antigos, usa a data do evento e o valor do sinal em `Financeiro`,
+  pois o evento gravava o preço do serviço. Sinais antigos gravados com
+  a data do agendamento e quitações sem data de pagamento confirmada ficam
+  fora do recebido e geram um aviso de conciliação.
+
 ## Ações implementadas
 - GET: `ping`, `getConfig`, `listarServicos`, `verificarCliente`, `slots`,
   `meusAgendamentos`, verificação de webhook (`hub.challenge`).

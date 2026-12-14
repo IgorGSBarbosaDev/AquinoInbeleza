@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useId, createContext, useContext } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, useId, createContext, useContext } from "react";
 import "./admin.css";
 import "./clientes-page.css";
 import "./loyalty-page.css";
@@ -82,12 +82,14 @@ const api = {
     const r = await fetch(`${api.base}?${qs}`);
     return r.json();
   },
-  async _post(body) {
+  async _post(body, signal) {
     if (!ENV.hasBackend) return { _demo: true };
     const r = await fetch(api.base, {
       method: "POST",
+      signal,
       body: JSON.stringify({ token: api.token, ...body }),
     });
+    if (signal && !r.ok) throw new Error("Falha na consulta");
     return r.json();
   },
   // login admin: o GAS valida a key e devolve o dashboard se correta
@@ -95,6 +97,7 @@ const api = {
   dashboard:    (key) => api._post({ action: "dashboard", key }),
   briefing:     (key) => api._post({ action: "morningBriefing", key }),
   metricas:     (key, dias = 30) => api._post({ action: "metricas", key, dias }),
+  metricasFinanceiras: (key, dias, signal) => api._post({ action: "metricas", key, dias, visao: "financeiro" }, signal),
   verificarCliente: (tel) => api._get({ action: "verificarCliente", tel }),
   meusAgendamentos: (tel) => api._get({ action: "meusAgendamentos", tel }),
   slots:    (data, duracao) => api._get({ action: "slots", data, duracao }),
@@ -1529,7 +1532,8 @@ function serieDemoMetricas(dias = 30) {
     const ruido = Math.round((Math.sin(i * 1.7) + 1) * 90);
     const fat = Math.max(0, base + ruido);
     const ag = Math.round(fat / 64);
-    serie.push({ dataBR: `${String(d.getDate()).padStart(2,"0")}/${String(d.getMonth()+1).padStart(2,"0")}`,
+    const data = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+    serie.push({ data, dataBR: `${String(d.getDate()).padStart(2,"0")}/${String(d.getMonth()+1).padStart(2,"0")}`,
       faturamento: fat, agendamentos: ag, comparecimentos: Math.round(ag*0.86), faltas: Math.round(ag*0.1), cancelamentos: Math.round(ag*0.04) });
   }
   const receitaServico = [
@@ -1739,7 +1743,7 @@ const MetricasReais = () => {
   );
 };
 
-// ─── FINANCEIRO PAGE (v7: gráfico de barras interativo com tooltip) ────────
+// ─── FINANCEIRO E RELATÓRIOS ──────────────────────────────────────────────
 const formatMonth = (month) => {
   const [year, number] = String(month || "").split("-").map(Number);
   return year && number >= 1 && number <= 12
@@ -1806,94 +1810,125 @@ const BusinessLoadState = ({ pending, errors, retry }) => (
     </div>
 );
 
-const WeeklyRevenue = ({ entries, period }) => {
+const financeDay = (date) => date.split("-").reverse().join("/");
+const financeAmounts = ["recebido", "saidas", "agendaPrevista", "fiadoAberto"];
+
+function demoFinanceiro(days) {
+  const serie = serieDemoMetricas(days).serie.map(day => ({
+    data: day.data, recebido: day.faturamento, saidas: Math.round(day.faturamento * 0.2),
+    agendaPrevista: day.agendamentos * 10, fiadoAberto: 0,
+  }));
+  const totais = Object.fromEntries(financeAmounts.map(field => [field, serie.reduce((sum, day) => sum + day[field], 0)]));
+  totais.saldo = totais.recebido - totais.saidas;
+  totais.previsto = totais.agendaPrevista + totais.fiadoAberto;
+  return { inicio: serie[0].data, fim: serie.at(-1).data, totais, serie, pendencias: 0 };
+}
+
+function useCashMetrics(days) {
+  const key = useStore(adminKeyStore);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState(null);
+  const request = useMemo(() => ({ key, days, attempt }), [key, days, attempt]);
+  useEffect(() => {
+    if (!ENV.hasBackend) return;
+    const { key, days } = request;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let active = true;
+    api.metricasFinanceiras(key, days, controller.signal).then(data => {
+      const valid = data?.success === true && data.dias === days && data.serie?.length === days
+        && data.inicio === data.serie[0]?.data && data.fim === data.serie.at(-1)?.data && typeof data.fuso === "string"
+        && [...financeAmounts, "saldo", "previsto"].every(field => Number.isFinite(data.totais?.[field]))
+        && data.serie.every(day => /^\d{4}-\d{2}-\d{2}$/.test(day?.data)
+          && financeAmounts.every(field => Number.isFinite(day[field])));
+      if (active) setResult({ request, data: valid ? data : null });
+    }).catch(() => {
+      if (active) setResult({ request, data: null });
+    }).finally(() => clearTimeout(timeout));
+    return () => {
+      active = false;
+      clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [request]);
+
+  if (!ENV.hasBackend) return { data: demoFinanceiro(days) };
+  const current = result?.request === request;
+  return {
+    pending: !current,
+    data: current ? result.data : null,
+    errors: current && !result.data ? ["o Financeiro"] : [],
+    retry: () => setAttempt(value => value + 1),
+  };
+}
+
+const DailyCash = ({ entries }) => {
   const [active, setActive] = useState(null);
-  const maximum = Math.max(1, ...entries.map(entry => entry.value));
-  const selected = entries.find(entry => entry.label === active) ?? entries.at(-1);
+  const plot = useRef(null);
+  useEffect(() => {
+    plot.current.scrollLeft = plot.current.scrollWidth;
+  }, []);
+  const maximum = Math.max(1, ...entries.map(entry => Math.max(entry.recebido, entry.saidas)));
+  const latestMovement = entries.reduce((latest, day) => day.recebido || day.saidas ? day : latest, entries[0]);
+  const selected = entries.find(entry => entry.data === active) ?? latestMovement;
   return (
-    <BusinessPanel title="Faturamento por dia" description={period}>
-      {!selected ? <p className="aq-business-note">Série diária indisponível.</p> : <>
-        <div className="aq-weekly-readout" aria-live="polite">
-          <span>{selected.label}</span><strong>{moneyBRL.format(selected.value)}</strong>
-        </div>
-        <div className="aq-weekly-plot" role="group" aria-label="Faturamento diário">
-          {entries.map(({ label, value }) => (
-            <button type="button" key={label} className="aq-weekly-day" aria-pressed={label === selected.label}
-              aria-label={`${label}, ${moneyBRL.format(value)}`}
-              onFocus={() => setActive(label)} onClick={() => setActive(label)}>
-              <span className="aq-weekly-track" aria-hidden="true">
-                <span className="aq-weekly-fill" style={{ height: `${(value / maximum) * 100}%` }}/>
-              </span>
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
-      </>}
+    <BusinessPanel title="Movimentação por dia">
+      <div className="aq-weekly-readout" aria-live="polite">
+        <span>{financeDay(selected.data)}</span>
+        <span className="aq-finance-readout">
+          <span>Recebido <strong>{moneyBRL.format(selected.recebido)}</strong></span>
+          <span>Saídas <strong>{moneyBRL.format(selected.saidas)}</strong></span>
+        </span>
+      </div>
+      <div ref={plot} className="aq-weekly-plot" role="group" aria-label="Recebimentos e saídas por dia">
+        {entries.map(({ data, recebido, saidas }) => (
+          <button type="button" key={data} className="aq-weekly-day" aria-pressed={data === selected.data}
+            aria-label={`${financeDay(data)}, recebido ${moneyBRL.format(recebido)}, saídas ${moneyBRL.format(saidas)}`}
+            onFocus={() => setActive(data)} onClick={() => setActive(data)}>
+            <span className="aq-weekly-track" aria-hidden="true">
+              <span className="aq-weekly-fill" style={{ height: `${(recebido / maximum) * 100}%` }}/>
+              <span className="aq-weekly-fill aq-finance-outflow" style={{ height: `${(saidas / maximum) * 100}%` }}/>
+            </span>
+            <span>{financeDay(data).slice(0, 5)}</span>
+          </button>
+        ))}
+      </div>
     </BusinessPanel>
   );
 };
 
 const FinanceiroPage = () => {
-  const connected = ENV.hasBackend;
-  const { semana, mes, servicos, hoje } = MOCK_DB.financeiro;
-  const { metrics, month, pending, errors, retry } = useFinancialData(7);
-  const monthlyPeriod = connected ? formatMonth(month?.mes) : "Maio de 2026 · demonstração";
-  const lastSeven = connected
-    ? (metrics?.serie || []).slice(-7).map(day => ({ label: day.dataBR, value: Math.max(0, Number(day.faturamento) || 0) }))
-    : semana.dias.map((label, index) => ({ label, value: semana.valores[index] }));
-  const mix = connected ? (metrics?.receitaServico || []).map(item => ({ nome:item.servico, qtd:item.qtd, valor:item.receita })) : servicos;
-  const topRevenue = Math.max(1, ...mix.map(item => Number(item.valor) || 0));
-  const monthRevenue = connected ? month?.faturamento : mes.faturado;
-  const ticket = connected ? month?.ticket : mes.ticket;
-  const money = value => value == null ? "—" : moneyBRL.format(value);
-  const goals = [
-    { label:"Faturamento", value:mes.faturado, target:mes.meta, format:money },
-    { label:"Atendimentos", value:218, target:260, format:value => value.toLocaleString("pt-BR") },
-    { label:"Novos clientes", value:14, target:20, format:value => value.toLocaleString("pt-BR") },
-  ];
+  const [days, setDays] = useState(7);
+  const { data, pending, errors, retry } = useCashMetrics(days);
+  const cashMovement = data && (data.totais.recebido > 0 || data.totais.saidas > 0);
 
   return (
     <div className="aq-page aq-business">
       <header className="aq-page-head"><div>
         <h1>Financeiro</h1>
-        <p>{connected ? "Receita de atendimentos e desempenho por serviço." : "Dados de demonstração · receita de atendimentos e desempenho por serviço."}</p>
+        <p>{ENV.hasBackend ? "Origem dos dados · Comandas, Caixa, Financeiro e Agendamentos" : "Dados de demonstração"}</p>
       </div></header>
-      <BusinessMetrics label="Indicadores financeiros" items={[
-        { label:"Faturado no mês", value:money(monthRevenue), detail:monthlyPeriod },
-        { label:"Faturado hoje", value:money(connected ? lastSeven.at(-1)?.value : hoje.faturado), detail:connected ? "Último dia da série" : "Dia de exemplo" },
-        { label:"Ticket médio", value:money(ticket), detail:monthlyPeriod },
-        { label:"Recorrência", value:connected ? "—" : `${mes.recorrencia}%`, detail:connected ? "Indicador não fornecido pelo servidor" : monthlyPeriod },
-      ]}/>
-      <BusinessLoadState pending={pending} errors={errors} retry={retry}/>
-      <WeeklyRevenue entries={lastSeven} period={connected ? "Últimos 7 dias, incluindo hoje" : "Segunda a sábado · semana de exemplo"}/>
-      <div className="aq-business-columns">
-        <BusinessPanel title="Mix de serviços" description={connected ? "Histórico de atendimentos disponível no servidor" : monthlyPeriod}>
-          {mix.length ? <ul className="aq-business-bars">
-            {mix.map(item => (
-              <li key={item.nome}>
-                <div><strong>{item.nome}</strong><small>{item.qtd} {item.qtd === 1 ? "atendimento" : "atendimentos"}</small></div>
-                <strong>{money(item.valor)}</strong>
-                <progress value={Math.max(0, Number(item.valor) || 0)} max={topRevenue} aria-label={`Receita relativa de ${item.nome}`}/>
-              </li>
-            ))}
-          </ul> : <p className="aq-business-note">{metrics ? "Nenhum serviço registrado no histórico." : "Receita por serviço indisponível."}</p>}
-        </BusinessPanel>
-        {connected ? <BusinessPanel title="Resumo mensal" description={monthlyPeriod}>
-          {month ? <dl className="aq-business-facts">
-            <div><dt>Atendimentos</dt><dd>{month.atendimentos}</dd></div>
-            <div><dt>Faltas</dt><dd>{month.faltas}</dd></div>
-            <div><dt>Cancelamentos</dt><dd>{month.cancelados}</dd></div>
-          </dl> : <p className="aq-business-note">Resumo mensal indisponível.</p>}
-        </BusinessPanel> : <BusinessPanel title="Metas do mês" description={monthlyPeriod}>
-          <ul className="aq-business-bars">
-            {goals.map(({ label, value, target, format }) => <li key={label}>
-              <div><strong>{label}</strong><small>{format(value)} de {format(target)}</small></div>
-              <strong>{Math.round(value / target * 100)}%</strong>
-              <progress value={Math.min(target, value)} max={target} aria-label={label}/>
-            </li>)}
-          </ul>
-        </BusinessPanel>}
+      <div className="aq-business-actions">
+        <label htmlFor="finance-period">Período</label>
+        <select id="finance-period" className="aq-input aq-finance-period" value={days} onChange={event => setDays(Number(event.target.value))}>
+          {[7, 30, 90].map(value => <option key={value} value={value}>Últimos {value} dias</option>)}
+        </select>
       </div>
+      <BusinessLoadState pending={pending} errors={errors ?? []} retry={retry}/>
+      {data && <>
+        <p className="aq-business-note" role="status">{financeDay(data.inicio)} a {financeDay(data.fim)}{data.fuso && ` · ${data.fuso}`}</p>
+        <BusinessMetrics label="Indicadores financeiros do período" items={[
+          { label:"Recebido", value:moneyBRL.format(data.totais.recebido) },
+          { label:"Saídas", value:moneyBRL.format(data.totais.saidas), detail:"Inclui sangrias e estornos" },
+          { label:"Saldo da movimentação", value:moneyBRL.format(data.totais.saldo), detail:"Recebido menos saídas" },
+          { label:"Previsto a receber", value:moneyBRL.format(data.totais.previsto),
+            detail:`Agenda ${moneyBRL.format(data.totais.agendaPrevista)} · Fiado em aberto ${moneyBRL.format(data.totais.fiadoAberto)}` },
+        ]}/>
+        {data.pendencias > 0 && <p className="aq-business-note">Há registros que precisam de conciliação por falta de data ou valor confirmado.</p>}
+        {cashMovement
+          ? <DailyCash key={days} entries={data.serie}/>
+          : <BusinessPanel title="Movimentação por dia"><p className="aq-business-note" role="status">Nenhuma entrada ou saída registrada no período.</p></BusinessPanel>}
+      </>}
     </div>
   );
 };
