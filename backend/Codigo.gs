@@ -20,7 +20,7 @@
  */
 
 // ─── PLANILHAS + SCHEMAS CANÔNICOS (PARTE 6.9 / 6.10) ──────────────────────
-var SHEETS = { CLIENTES:'Clientes', AGENDAMENTOS:'Agendamentos', FINANCEIRO:'Financeiro', SERVICOS:'Servicos', FEEDBACKS:'Feedbacks', FILA_ESPERA:'FilaEspera', PENDENTES:'MensagensPendentes', METRICAS:'Metricas', LOG:'Log', CAIXA:'Caixa', COMANDAS:'Comandas', CUPONS:'Cupons', PONTOS:'Pontos', BLOQUEIOS:'Bloqueios', WA_EVENTOS:'WhatsAppEventos' };
+var SHEETS = { CLIENTES:'Clientes', AGENDAMENTOS:'Agendamentos', FINANCEIRO:'Financeiro', SERVICOS:'Servicos', FEEDBACKS:'Feedbacks', FILA_ESPERA:'FilaEspera', PENDENTES:'MensagensPendentes', METRICAS:'Metricas', LOG:'Log', CAIXA:'Caixa', COMANDAS:'Comandas', CUPONS:'Cupons', PONTOS:'Pontos', BLOQUEIOS:'Bloqueios', WA_EVENTOS:'WhatsAppEventos', PREFERENCIAS:'PreferenciasMensagens' };
 
 var HEADERS = {
   // Email, dependentes, foto, bloqueio, pontos, mesclagem e indicação são append-only.
@@ -36,7 +36,8 @@ var HEADERS = {
   FEEDBACKS:    ['Timestamp','ClienteID','Telefone','AgendamentoID','Nota','Comentario','ResultadoSorteio'],
   FILA_ESPERA:  ['ID','ClienteID','Telefone','Nome','Servico','DataDesejada','HorarioDesejado','FlexibilidadeData','Status','NotificadoEm','ExpiraEm','CriadoEm'],
   // Fila de reenvio (SEÇÃO 39 — robustez): mensagens que falharam após retry
-  PENDENTES:    ['ID','Timestamp','Tipo','Destino','Conteudo','Tentativas','UltimoErro','Status'],
+  PENDENTES:    ['ID','Timestamp','Tipo','Destino','Conteudo','Tentativas','UltimoErro','Status','Categoria'],
+  PREFERENCIAS: ['Telefone','AlteradoEm','Origem','Escolhas'],
   // Observabilidade de negócio (SEÇÃO 41.4): log append-only de eventos
   METRICAS:     ['Timestamp','Tipo','Valor','Contexto'],
   LOG:          ['Timestamp','Nivel','Evento','Detalhe'],
@@ -52,7 +53,8 @@ var HEADERS = {
 // Índices de coluna (0-based) — espelham os mnemônicos do master
 var CLI = { ID:0, TEL:1, NOME:2, ABREV:3, ULTIMO_AG:4, TOTAL:5, INTERVALO:6, NASC:7, ULTIMO_LEM:8, EMAIL:9, DEP:10, FOTO:11, BLOQ:12, PONTOS:13, MESCLADO:14, ORIGEM:15, INDICADOR_ID:16, ORIGEM_EM:17, CODIGO_INDICACAO:18, INDICACAO_EM:19 };
 var AG  = { ID:0, NOME:1, ABREV:2, TEL:3, CLI_ID:4, SERV:5, DUR:6, DATA:7, HORA:8, PRECO:9, STATUS:10, CRIADO:11, SINAL:12, BARBEIRO:13, PARA:14, OBS:15, PRESENCA_HIST:16, BARBEIRO_ID:17 };
-var MP_ = { ID:0, TS:1, TIPO:2, DESTINO:3, CONTEUDO:4, TENTATIVAS:5, ERRO:6, STATUS:7 };
+var MP_ = { ID:0, TS:1, TIPO:2, DESTINO:3, CONTEUDO:4, TENTATIVAS:5, ERRO:6, STATUS:7, CATEGORIA:8 };
+var PREFERENCIAS_PADRAO = { atendimento_whatsapp:true, atendimento_email:true, avaliacao_whatsapp:true, marketing_whatsapp:false };
 
 var STATUS = { CONFIRMADO:'confirmado', PRESENCA:'presenca_confirmada', CANCELADO:'cancelado', FALTOU:'faltou', REALIZADO:'realizado', AGUARDANDO:'aguardando_sinal' };
 var AG_SINAL = 12; // coluna 13 (append-only) — SinalStatus: ''|pendente|pago|dispensado
@@ -473,8 +475,8 @@ function doPost(e) {
       case 'reagendar':        return json_(actionReagendar_(body));
       case 'atualizarPerfil':  return json_(comLockOperacao_(function(){ return actionAtualizarPerfil_(body); }));
       case 'uploadFoto':       return json_(actionUploadFoto_(body));
-      case 'enviarLembrete':   return json_(actionEnviarLembrete_(body));
-      case 'enviarSinal':      return json_(actionEnviarSinal_(body));
+      case 'enviarLembrete':   return requireRole_(body, 'enviarLembrete', function(){ return actionEnviarLembrete_(body); });
+      case 'enviarSinal':      return requireRole_(body, 'enviarSinal', function(){ return actionEnviarSinal_(body); });
       // ADMIN / RBAC — exigem perfil autorizado (admin · recepcao · barbeiro)
       case 'concluirAtendimento': return requireRole_(body, 'concluirAtendimento', function(){ return actionConcluirAtendimento_(body); });
       case 'marcarPresenca':   return requireRole_(body, 'marcarPresenca',  function(){ return actionMarcarPresenca_(body); });
@@ -558,6 +560,8 @@ var RBAC = {
   servicoUpdate:   ['admin'],
   servicoDelete:   ['admin'],
   campanha:        ['admin'],   // F.5: disparo de campanha em lote
+  enviarLembrete:  ['admin','recepcao'],
+  enviarSinal:     ['admin','recepcao'],
   importarClientes:['admin'],   // v5: importação de clientes (CSV)
   estornarSinal:   ['admin'],   // v5: estorno do sinal (Mercado Pago)
 };
@@ -1355,7 +1359,7 @@ function actionAgendamento_(b) {
     registrarFinanceiro_(ag.data, ag.preco, ag.servico, ag.abrev, ag.id);
     criarEventoCalendar_(ag.id, ag.data, ag.horario, ag.duracao, ag.nome, ag.servico, ag.tel, b.email);
     enviarConfirmacaoWhatsApp_(ag.tel, ag.nome, ag.servico, ag.data, ag.horario, ag.duracao, ag.preco);
-    enviarEmailConfirmacao_(b.email, ag.nome, ag.servico, ag.data, ag.horario, ag.duracao, ag.preco);
+    enviarEmailConfirmacao_(ag.tel, b.email, ag.nome, ag.servico, ag.data, ag.horario, ag.duracao, ag.preco);
     notificarDonoNovoAgendamento_(ag.nome, ag.servico, ag.data, ag.horario, ag.para);
     registrarMetrica_('agendamento_criado', 1, { servico:ag.servico, canal:'site', preco:ag.preco });
   }
@@ -1459,7 +1463,7 @@ function actionCancelarComLock_(b) {
   if (String(r.obj[AG.SINAL]) === 'pago') {
     var quando_ = dataBR_(r.obj[AG.DATA]) + ' às ' + r.obj[AG.HORA];
     var telCli_ = telLimpo_(r.obj[AG.TEL]);
-    if (telCli_) enviarWhatsApp_(telCli_, '❌ Seu agendamento de ' + r.obj[AG.SERV] + ' em ' + quando_ + ' foi cancelado. Como havia um sinal pago, o valor segue a nossa Política de Cancelamento — fale com a gente por aqui para usar como crédito num novo horário ou tirar dúvidas. 💈');
+    if (telCli_) enviarWhatsApp_(telCli_, '❌ Seu agendamento de ' + r.obj[AG.SERV] + ' em ' + quando_ + ' foi cancelado. Como havia um sinal pago, o valor segue a nossa Política de Cancelamento — fale com a gente por aqui para usar como crédito num novo horário ou tirar dúvidas. 💈', 'atendimento');
     notificarDono_('⚠️ Cancelamento COM sinal pago: ' + r.obj[AG.NOME] + ' — ' + r.obj[AG.SERV] + ' em ' + quando_ + '. Definir devolução/crédito.');
   }
   return { success:true };
@@ -1608,6 +1612,9 @@ function actionEnviarLembrete_(b) {
   var registro = comLockOperacao_(function() {
     var r = b.clienteId ? findRow_(SHEETS.CLIENTES, CLI.ID, b.clienteId) : findClienteByTel_(telLimpo_(b.tel));
     if (!r) return { success:false, error:'Cliente não encontrado' };
+    if (ehBloqueado_(r.obj) || !podeEnviarMensagem_(r.obj[CLI.TEL], 'marketing', 'whatsapp')) {
+      return { success:false, error:'Envio promocional indisponível para este contato.' };
+    }
     var marca = hojeISO_() + '_manual';
     setCell_(SHEETS.CLIENTES, r.rowIndex, CLI.ULTIMO_LEM, marca);
     return { success:true, cliente:r.obj, marca:marca };
@@ -1616,7 +1623,7 @@ function actionEnviarLembrete_(b) {
   // A3: o botão do painel realmente envia (antes só gravava UltimoLembrete e o toast
   // dizia "WhatsApp ✓" sem enviar nada). No-op seguro se a Meta não estiver configurada.
   var siteUrl = getSecret_('SITE_URL') || '';
-  var enviado = enviarWhatsApp_(registro.cliente[CLI.TEL], 'Olá ' + formatarNomeAbrev_(registro.cliente[CLI.NOME]) + '! 💈 Sentimos sua falta na AQUINO. Que tal agendar seu próximo horário?' + (siteUrl ? ('\n' + siteUrl) : ''));
+  var enviado = enviarWhatsApp_(registro.cliente[CLI.TEL], 'Olá ' + formatarNomeAbrev_(registro.cliente[CLI.NOME]) + '! 💈 Sentimos sua falta na AQUINO. Que tal agendar seu próximo horário?' + (siteUrl ? ('\n' + siteUrl) : ''), 'marketing');
   return { success:true, clienteID:registro.cliente[CLI.ID], enviado:!!enviado, ultimoLembrete:registro.marca };
 }
 
@@ -1632,7 +1639,7 @@ function actionEnviarSinal_(b) {
     // painel e o cliente não recebia nada, apesar do toast "Sinal enviado · WhatsApp ✓").
     var enviadoSinal = false;
     if (pix && !pix.erro && pix.copiaECola) {
-      enviadoSinal = !!enviarWhatsApp_(r.obj[CLI.TEL], '💳 Para garantir seu horário na AQUINO, pague o sinal de R$ ' + valorSinal.toFixed(2).replace('.', ',') + ' via Pix (copia e cola):\n\n' + pix.copiaECola + '\n\nAssim que o pagamento for confirmado, seu horário fica garantido. 💈');
+      enviadoSinal = !!enviarWhatsApp_(r.obj[CLI.TEL], '💳 Para garantir seu horário na AQUINO, pague o sinal de R$ ' + valorSinal.toFixed(2).replace('.', ',') + ' via Pix (copia e cola):\n\n' + pix.copiaECola + '\n\nAssim que o pagamento for confirmado, seu horário fica garantido. 💈', 'atendimento');
     }
     return { success: !pix.erro, clienteID:r.obj[CLI.ID], sinalPct:pct, valorSinal:valorSinal, pix:pix, enviado: enviadoSinal };
   }
@@ -1661,9 +1668,10 @@ function actionCampanha_(b) {
     var tel = telLimpo_(msgs[i] && msgs[i].tel);
     var texto = String((msgs[i] && msgs[i].texto) || '').slice(0, 900).trim();
     if (!tel || !texto || !validos[tel]) { ignorados++; continue; }
-    if (usaTplCampanha) enviarWhatsAppTemplate_(tel, tplCampanha, [texto]);
-    else enviarWhatsApp_(tel, texto);
-    enviados++;
+    var tipo = usaTplCampanha ? 'template:' + tplCampanha : 'texto';
+    var resultado = entregarWhatsApp_(tel, tipo, usaTplCampanha ? [texto] : texto, 'marketing', true);
+    if (resultado === 'enviado') enviados++;
+    if (resultado === 'suprimido') ignorados++;
   }
   registrarMetrica_('campanha_disparada', enviados, { totalReq: totalReq, ignorados: ignorados });
   return { success:true, enviados: enviados, ignorados: ignorados, truncado: (totalReq > MAX) };
@@ -1742,7 +1750,7 @@ function estornarSinal_(b) {
       setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG_SINAL, 'estornado');
       registrarMetrica_('sinal_estornado', valor > 0 ? valor : 0, { agendamentoId:agId });
       var tel = telLimpo_(r.obj[AG.TEL]);
-      if (tel) enviarWhatsApp_(tel, '💸 O sinal do seu agendamento de ' + r.obj[AG.SERV] + ' foi estornado. O valor volta pela mesma forma de pagamento em alguns dias úteis. Qualquer dúvida, fale com a gente.');
+      if (tel) enviarWhatsApp_(tel, '💸 O sinal do seu agendamento de ' + r.obj[AG.SERV] + ' foi estornado. O valor volta pela mesma forma de pagamento em alguns dias úteis. Qualquer dúvida, fale com a gente.', 'atendimento');
       return { success:true, refundId: data.id || '', status: data.status || 'ok' };
     }
     logErro_('estornarSinal', 'MP refund falhou: ' + code + ' ' + resp.getContentText());
@@ -2586,6 +2594,15 @@ function processarMensagemWhatsApp_(msg, assinaturaVerificada) {
     // A resposta do cliente abre (ou renova) a janela de atendimento de 24h.
     marcarMensagemRecebida_(from, enviadaEm);
 
+    // O descadastro tem prioridade mesmo com o bot pausado ou uma conversa em andamento.
+    if (msg.type === 'text' && ['sair', 'parar', 'stop', 'descadastrar'].indexOf(texto) >= 0) {
+      if (!assinaturaVerificada) return;
+      var preferencia = salvarPreferenciasMensagens_(from, { marketing_whatsapp:false }, 'whatsapp');
+      if (!preferencia.success) return enviarWhatsApp_(from, 'Não consegui registrar seu descadastro. Envie SAIR novamente em instantes.');
+      if (preferencia.alterada) registrarMetrica_('opt_out', 1);
+      return enviarWhatsApp_(from, 'Descadastro confirmado. Você deixou de receber promoções por WhatsApp.');
+    }
+
     // Se um humano assumiu a conversa, "menu" devolve o controle ao bot.
     var pediuMenu = msg.type === 'text' && ['menu', 'voltar', 'bot', 'menu texto'].indexOf(texto) >= 0;
     if (botPausado_(from)) {
@@ -2600,20 +2617,13 @@ function processarMensagemWhatsApp_(msg, assinaturaVerificada) {
 
     var estado = getEstado_(from);
 
-    // 1) Estados multi-etapas têm prioridade sobre palavras-chave
+    // Estados em andamento têm prioridade sobre as demais palavras-chave.
     if (!acaoInterativa && estado && estado.etapa === 'CONFIRMAR_CANCELAMENTO') return fluxoConfirmarCancelamento_(from, texto, estado);
     if (!acaoInterativa && estado && estado.etapa === 'ESCOLHER_CANCELAMENTO')  return fluxoEscolherCancelamento_(from, texto, estado);
     if (!acaoInterativa && estado && estado.etapa === 'NPS')                     return fluxoNPS_(from, texto, estado, assinaturaVerificada);
     if (!acaoInterativa && estado && estado.etapa === 'AGUARDANDO_FILA')         return fluxoFilaEspera_(from, texto, estado);
 
-    // 2) Opt-out (LGPD/Meta) — encerra comunicações promocionais
-    if (texto === 'sair' || texto === 'parar' || texto === 'stop' || texto === 'descadastrar') {
-      props_().setProperty('optout_' + from, '1');
-      registrarMetrica_('opt_out', 1, { telefone: from });
-      return enviarWhatsApp_(from, 'Pronto! Você não receberá mais mensagens promocionais. Responder a qualquer momento reativa o atendimento. Para agendar: ' + linkAgendamento_());
-    }
-
-    // 3) Escalada para humano
+    // Escalada para humano
     if (KEYWORDS.HUMANO.indexOf(texto) > -1) {
       if (getSecret_('MODO_COEXISTENCIA') === '1') {
         pausarBot_(from, 3); // bot silencia; dono atende no app, mesmo número
@@ -2873,7 +2883,6 @@ function marcarMensagemRecebida_(tel, enviadaEm) {
   if (enviadaEm > Number(cache.get(chave))) cache.put(chave, String(enviadaEm), 86400);
 }
 function clienteAtivouJanela_(tel) { var t = CacheService.getScriptCache().get('janela_' + tel); return !!t && (Date.now() - parseInt(t,10) < 24*3600*1000); }
-function optOut_(tel) { return props_().getProperty('optout_' + telLimpo_(tel)) === '1'; }
 // Coexistência (mesmo número app + API): pausa do bot quando humano assume
 function pausarBot_(tel, horas) { CacheService.getScriptCache().put('pausa_' + telLimpo_(tel), '1', (horas||3)*3600); }
 function botPausado_(tel) { return CacheService.getScriptCache().get('pausa_' + telLimpo_(tel)) === '1'; }
@@ -2891,7 +2900,6 @@ function sugState_(tel) {
 }
 function sugSave_(tel, s) { props_().setProperty('sug_' + telLimpo_(tel), JSON.stringify(s)); }
 function podeEnviarSugestao_(tel) {
-  if (optOut_(tel)) return false;
   var s = sugState_(tel);
   if ((s.ignored||0) >= 2) return false;                       // silenciado
   if ((s.pending||0) >= 3) return false;                       // máx 3 ativas
@@ -2905,39 +2913,110 @@ function registrarSugestaoEnviada_(tel) {
 }
 function resetarSugestoes_(tel) { sugSave_(tel, { pending:0, ignored:0, last:0 }); }
 
+// ── Preferências de mensagens ─────────────────────────────────────────────
+// A última linha do telefone é o estado vigente e as anteriores formam a auditoria.
+// Somente chamadores internos com identidade validada podem gravar.
+function escolhasMensagens_(tel) {
+  var sh = ss_().getSheetByName(SHEETS.PREFERENCIAS);
+  if (!sh || sh.getLastRow() < 2) return {};
+  var registros = sh.getRange(2, 1, sh.getLastRow() - 1, 1)
+    .createTextFinder(tel).matchEntireCell(true).findAll();
+  var ultima = registros.reduce(function(linha, registro){ return Math.max(linha, registro.getRow()); }, 0);
+  if (!ultima) return {};
+  var escolhas = JSON.parse(sh.getRange(ultima, 4).getValue());
+  if (!escolhasMensagensValidas_(escolhas)) throw new Error('Registro de preferências inválido');
+  return escolhas;
+}
+
+function escolhasMensagensValidas_(escolhas) {
+  return escolhas && typeof escolhas === 'object' && !Array.isArray(escolhas) &&
+    Object.keys(escolhas).every(function(chave){
+      return Object.prototype.hasOwnProperty.call(PREFERENCIAS_PADRAO, chave) && typeof escolhas[chave] === 'boolean';
+    });
+}
+
+function salvarPreferenciasMensagens_(tel, alteracoes, origem) {
+  tel = telLimpo_(tel);
+  if (!tel || !escolhasMensagensValidas_(alteracoes) || !Object.keys(alteracoes).length ||
+      ['whatsapp', 'portal'].indexOf(origem) < 0) return respostaErro_('dados_invalidos');
+  try {
+    return comLockOperacao_(function(){
+      var escolhas = escolhasMensagens_(tel);
+      var chaves = Object.keys(alteracoes);
+      if (chaves.every(function(chave){ return escolhas[chave] === alteracoes[chave]; }))
+        return { success:true, alterada:false };
+      Object.assign(escolhas, alteracoes);
+      var sh = sheet_(SHEETS.PREFERENCIAS);
+      if (!sh.getLastRow()) sh.appendRow(HEADERS.PREFERENCIAS);
+      sh.appendRow(["'" + tel, nowISO_(), origem, JSON.stringify(escolhas)]);
+      return { success:true, alterada:true };
+    });
+  } catch (e) {
+    logErro_('salvarPreferenciasMensagens', 'Não foi possível gravar as preferências');
+    return respostaErro_('erro_interno');
+  }
+}
+
+function decisaoMensagem_(tel, categoria, canal) {
+  tel = telLimpo_(tel);
+  if (!tel) return 'suprimido';
+  if (categoria === 'direta' && canal === 'whatsapp') return 'permitido';
+  var chave = categoria + '_' + canal;
+  if (!Object.prototype.hasOwnProperty.call(PREFERENCIAS_PADRAO, chave)) return 'suprimido';
+  try {
+    // Migração por leitura: o veto legado continua valendo sem copiar ou apagar propriedades.
+    if (chave === 'marketing_whatsapp' && props_().getProperty('optout_' + tel) === '1') return 'suprimido';
+    var escolhas = escolhasMensagens_(tel);
+    return (escolhas[chave] ?? PREFERENCIAS_PADRAO[chave]) ? 'permitido' : 'suprimido';
+  } catch (e) {
+    logErro_('decisaoMensagem', 'Preferências indisponíveis');
+    return 'indisponivel';
+  }
+}
+
+function podeEnviarMensagem_(tel, categoria, canal) {
+  return decisaoMensagem_(tel, categoria, canal) === 'permitido';
+}
+
 // ── Envio WhatsApp (texto livre e template) via Graph API v19.0 ─────────────
 // Robustez (SEÇÃO 39): envia com retry+backoff exponencial; se falhar de vez,
 // enfileira em MensagensPendentes p/ reenvio posterior. Detecta token 401.
-function enviarWhatsApp_(tel, texto) {
-  var token = getSecret_(PROP.WHATSAPP_TOKEN), phoneId = getSecret_(PROP.PHONE_NUMBER_ID);
-  if (!token || !phoneId) { logErro_('enviarWhatsApp', 'credenciais Meta ausentes'); return false; }
-  var payload = { messaging_product:'whatsapp', to:telLimpo_(tel), type:'text', text:{ body:texto } };
-  return enviarComRetry_(phoneId, token, payload, 'texto', telLimpo_(tel), texto);
+function enviarWhatsApp_(tel, texto, categoria) {
+  return entregarWhatsApp_(tel, 'texto', texto, categoria || 'direta', true) === 'enviado';
 }
-function enviarWhatsAppTemplate_(tel, template, params) {
-  var token = getSecret_(PROP.WHATSAPP_TOKEN), phoneId = getSecret_(PROP.PHONE_NUMBER_ID);
-  if (!token || !phoneId) { logErro_('enviarTemplate', 'credenciais Meta ausentes'); return false; }
-  var comps = [{ type:'body', parameters: (params||[]).map(function(p){ return { type:'text', text:String(p) }; }) }];
-  var payload = { messaging_product:'whatsapp', to:telLimpo_(tel), type:'template',
-    template:{ name:template, language:{ code:'pt_BR' }, components:comps } };
-  return enviarComRetry_(phoneId, token, payload, 'template:' + template, telLimpo_(tel), JSON.stringify(params||[]));
+function enviarWhatsAppTemplate_(tel, template, params, categoria) {
+  return entregarWhatsApp_(tel, 'template:' + template, params || [], categoria, true) === 'enviado';
 }
+function entregarWhatsApp_(tel, tipo, conteudo, categoria, permitirFila) {
+  var destino = telLimpo_(tel);
+  var token = getSecret_(PROP.WHATSAPP_TOKEN), phoneId = getSecret_(PROP.PHONE_NUMBER_ID);
+  var payload = { messaging_product:'whatsapp', to:destino };
+  if (tipo === 'texto' && typeof conteudo === 'string') {
+    payload.type = 'text';
+    payload.text = { body:conteudo };
+  } else if (tipo.indexOf('template:') === 0 && Array.isArray(conteudo)) {
+    payload.type = 'template';
+    payload.template = { name:tipo.slice('template:'.length), language:{ code:'pt_BR' },
+      components:[{ type:'body', parameters:conteudo.map(function(p){ return { type:'text', text:String(p) }; }) }] };
+  } else {
+    return 'invalido';
+  }
 
-// retry com backoff exponencial (0.5s, 1s, 2s); 401/403 não retenta (token inválido)
-function enviarComRetry_(phoneId, token, payload, tipo, destino, conteudo) {
   var maxTent = 3, espera = 500;
   for (var tent = 1; tent <= maxTent; tent++) {
+    var decisao = decisaoMensagem_(destino, categoria, 'whatsapp');
+    if (decisao !== 'permitido') return decisao;
+    if (!token || !phoneId) return 'indisponivel';
     var r = fetchMeta_(phoneId, token, payload);
-    if (r.ok) return true;
+    if (r.ok) return 'enviado';
     if (r.code === 400 || r.code === 401 || r.code === 403) { // SEÇÃO 39.1: não-recuperáveis
       if (r.code === 401 || r.code === 403) alertarTokenExpirado_(r.code);
-      else logErro_('enviarComRetry', 'HTTP 400 não-recuperável');
+      else logErro_('entregarWhatsApp', 'HTTP 400 não-recuperável');
       break;
     }
     if (tent < maxTent) { Utilities.sleep(espera); espera *= 2; }
   }
-  enfileirarPendente_(tipo, destino, conteudo); // falhou após retries → fila
-  return false;
+  return permitirFila ? enfileirarPendente_(tipo, destino, conteudo, categoria) : 'falha';
 }
 function fetchMeta_(phoneId, token, payload) {
   try {
@@ -2966,29 +3045,44 @@ function alertarTokenExpirado_(code) {
 }
 
 // ── Fila de reenvio (MensagensPendentes) ────────────────────────────────────
-function enfileirarPendente_(tipo, destino, conteudo) {
+function enfileirarPendente_(tipo, destino, conteudo, categoria) {
+  var decisao = decisaoMensagem_(destino, categoria, 'whatsapp');
+  if (decisao !== 'permitido') return decisao;
   try {
     var sh = sheet_(SHEETS.PENDENTES);
-    sh.appendRow([ Utilities.getUuid().substring(0,8), now_(), tipo, destino, String(conteudo).substring(0,1000), 0, '', 'pendente' ]);
-    if (sh.getLastRow() > 5000) sh.deleteRows(2, 2000); // auto-cap: nunca deixa a fila inchar a planilha
-  } catch (e) { logErro_('enfileirarPendente', e); }
+    garantirColuna_(sh, MP_.CATEGORIA, HEADERS.PENDENTES[MP_.CATEGORIA]);
+    sh.appendRow([ Utilities.getUuid(), now_(), tipo, "'" + destino, JSON.stringify(conteudo), 0, '', 'pendente', categoria ]);
+    return 'pendente';
+  } catch (e) { logErro_('enfileirarPendente', e); return 'falha'; }
 }
 // trigger a cada 30min: tenta reenviar pendentes (máx 5 tentativas, depois marca 'falha')
 function reenviarPendentes() {
-  var token = getSecret_(PROP.WHATSAPP_TOKEN), phoneId = getSecret_(PROP.PHONE_NUMBER_ID);
-  if (!token || !phoneId) return;
+  var sh = ss_().getSheetByName(SHEETS.PENDENTES);
+  if (!sh) return;
   var rows = getRowsRaw_(SHEETS.PENDENTES);
+  var temCategoria = rows[0][MP_.CATEGORIA] === HEADERS.PENDENTES[MP_.CATEGORIA];
   for (var i = 1; i < rows.length; i++) {
-    var row = rows[i];
-    if (row[MP_.STATUS] !== 'pendente') continue;
-    var tent = (Number(row[MP_.TENTATIVAS]) || 0) + 1;
-    var tipo = String(row[MP_.TIPO] || 'texto'), destino = String(row[MP_.DESTINO]), conteudo = String(row[MP_.CONTEUDO]);
-    var ok;
-    if (tipo.indexOf('template:') === 0) ok = enviarWhatsAppTemplate_(destino, tipo.replace('template:',''), (function(){ try { return JSON.parse(conteudo); } catch(e){ return []; } })());
-    else ok = enviarWhatsApp_(destino, conteudo);
-    setCell_(SHEETS.PENDENTES, i+1, MP_.TENTATIVAS, tent);
-    if (ok) setCell_(SHEETS.PENDENTES, i+1, MP_.STATUS, 'enviado');
-    else if (tent >= 5) { setCell_(SHEETS.PENDENTES, i+1, MP_.STATUS, 'falha'); setCell_(SHEETS.PENDENTES, i+1, MP_.ERRO, 'esgotou tentativas'); }
+    if (rows[i][MP_.STATUS] !== 'pendente') continue;
+    var processado = comLockOperacao_(function(){
+      var row = sh.getRange(i+1, 1, 1, HEADERS.PENDENTES.length).getValues()[0];
+      if (row[MP_.ID] !== rows[i][MP_.ID] || row[MP_.STATUS] !== 'pendente') return;
+      var categoria = temCategoria && row[MP_.CATEGORIA];
+      var tentativas = Number(row[MP_.TENTATIVAS]) || 0;
+      var resultado = categoria
+        ? entregarWhatsApp_(row[MP_.DESTINO], String(row[MP_.TIPO]), parseJSON_(row[MP_.CONTEUDO], null), categoria, false)
+        : 'suprimido';
+      if (resultado === 'indisponivel') return;
+      var status = resultado, motivo = '';
+      if (resultado === 'suprimido') motivo = categoria ? 'preferencia' : 'sem categoria';
+      else if (resultado === 'invalido') { status = 'falha'; motivo = 'conteudo invalido'; }
+      else {
+        tentativas++;
+        if (resultado === 'falha' && tentativas < 5) status = 'pendente';
+        if (status === 'falha') motivo = 'esgotou tentativas';
+      }
+      sh.getRange(i+1, MP_.TENTATIVAS+1, 1, 3).setValues([[tentativas, motivo, status]]);
+    });
+    if (processado && processado.code === 'ocupado') return;
   }
 }
 
@@ -3026,13 +3120,13 @@ function verificarLembretes() {
     var horas = (quando.getTime() - agora.getTime()) / 3600000;
     var tel = a[AG.TEL], nome = a[AG.NOME];
     if (horas > 23 && horas <= 24 && !jaProcessou_('lem24_' + a[AG.ID])) {
-      if (clienteAtivouJanela_(tel)) enviarWhatsApp_(tel, 'Olá, ' + nome + '! 👋 Lembrete do seu horário amanhã: ' + dataBR_(a[AG.DATA]) + ' às ' + a[AG.HORA] + '. Responda C para confirmar ou CANCELAR. 💈');
-      else enviarWhatsAppTemplate_(tel, 'lembrete_24h', [nome, dataBR_(a[AG.DATA]), a[AG.HORA]]);
+      if (clienteAtivouJanela_(tel)) enviarWhatsApp_(tel, 'Olá, ' + nome + '! 👋 Lembrete do seu horário amanhã: ' + dataBR_(a[AG.DATA]) + ' às ' + a[AG.HORA] + '. Responda C para confirmar ou CANCELAR. 💈', 'atendimento');
+      else enviarWhatsAppTemplate_(tel, 'lembrete_24h', [nome, dataBR_(a[AG.DATA]), a[AG.HORA]], 'atendimento');
       marcarProcessado_('lem24_' + a[AG.ID]);
     }
     if (horas > 0 && horas <= 1 && !jaProcessou_('lem1_' + a[AG.ID])) {
-      if (clienteAtivouJanela_(tel)) enviarWhatsApp_(tel, nome + ', estamos te esperando em 1 hora! 🔔');
-      else enviarWhatsAppTemplate_(tel, 'lembrete_1h', [nome]);
+      if (clienteAtivouJanela_(tel)) enviarWhatsApp_(tel, nome + ', estamos te esperando em 1 hora! 🔔', 'atendimento');
+      else enviarWhatsAppTemplate_(tel, 'lembrete_1h', [nome], 'atendimento');
       marcarProcessado_('lem1_' + a[AG.ID]);
     }
   });
@@ -3042,7 +3136,7 @@ function verificarLembretes() {
 function verificarLembrete5Dias() {
   var hoje = hojeISO_();
   getClientes_().forEach(function(c) {
-    if (optOut_(c[CLI.TEL])) return; // promocional → respeita opt-out
+    if (!podeEnviarMensagem_(c[CLI.TEL], 'marketing', 'whatsapp')) return;
     var ult = c[CLI.ULTIMO_AG]; if (!ult) return;
     var prev = new Date(String(ult).substring(0,10) + 'T12:00:00');
     if (isNaN(prev.getTime())) return;
@@ -3051,7 +3145,7 @@ function verificarLembrete5Dias() {
     var chave = '5dias_' + c[CLI.ID] + '_' + alvo;
     if (alvo === hoje && !jaProcessou_(chave)) {
       if (!podeEnviarSugestao_(c[CLI.TEL])) return; // antifadiga
-      enviarWhatsAppTemplate_(c[CLI.TEL], 'lembrete_5dias', [c[CLI.NOME], linkAgendamento_()]);
+      enviarWhatsAppTemplate_(c[CLI.TEL], 'lembrete_5dias', [c[CLI.NOME], linkAgendamento_()], 'marketing');
       registrarSugestaoEnviada_(c[CLI.TEL]);
       marcarProcessado_(chave);
     }
@@ -3071,14 +3165,14 @@ function verificarReativacao() {
   var hoje = hojeISO_();
   var usaTemplate = getSecret_(PROP.TEMPLATES_ATIVOS) === '1';
   getClientes_().forEach(function(c) {
-    if (optOut_(c[CLI.TEL])) return; // respeita opt-out (promocional)
+    if (!podeEnviarMensagem_(c[CLI.TEL], 'marketing', 'whatsapp')) return;
     // aniversário (col Nascimento DD/MM/AAAA)
     var nasc = String(c[CLI.NASC] || '');
     var ddmm = nasc.split('/').slice(0,2).join('/');
     var hojeBR = Utilities.formatDate(new Date(), tz_(), 'dd/MM');
     if (ddmm && ddmm === hojeBR && c[CLI.ULTIMO_LEM] !== (hoje + '_aniv')) {
-      if (usaTemplate) enviarWhatsAppTemplate_(c[CLI.TEL], 'aniversario', [c[CLI.NOME], linkAgendamento_()]);
-      else enviarWhatsApp_(c[CLI.TEL], '🎂 Feliz aniversário, ' + c[CLI.NOME] + '! Use ANIV10 p/ 10% de desconto. ' + linkAgendamento_());
+      if (usaTemplate) enviarWhatsAppTemplate_(c[CLI.TEL], 'aniversario', [c[CLI.NOME], linkAgendamento_()], 'marketing');
+      else enviarWhatsApp_(c[CLI.TEL], '🎂 Feliz aniversário, ' + c[CLI.NOME] + '! Use ANIV10 p/ 10% de desconto. ' + linkAgendamento_(), 'marketing');
       registrarUltimoLembrete_(c[CLI.ID], c[CLI.ULTIMO_LEM], hoje + '_aniv');
       return;
     }
@@ -3091,7 +3185,7 @@ function verificarReativacao() {
       var marca = hoje + '_anivdep_' + deps[di].nome;
       if (dddmm && dddmm === hojeBR && c[CLI.ULTIMO_LEM] !== marca) {
         var primeiroDep = String(deps[di].nome).split(/\s+/)[0];
-        enviarWhatsApp_(c[CLI.TEL], '🎂 Hoje é aniversário do(a) ' + primeiroDep + '! Que tal comemorar com um corte caprichado? ' + linkAgendamento_());
+        enviarWhatsApp_(c[CLI.TEL], '🎂 Hoje é aniversário do(a) ' + primeiroDep + '! Que tal comemorar com um corte caprichado? ' + linkAgendamento_(), 'marketing');
         registrarUltimoLembrete_(c[CLI.ID], c[CLI.ULTIMO_LEM], marca);
         return;
       }
@@ -3101,11 +3195,12 @@ function verificarReativacao() {
     var intervalo = Number(c[CLI.INTERVALO]) || 15;
     if (dias >= intervalo && c[CLI.ULTIMO_LEM] !== (hoje + '_reativ')) {
       if (!podeEnviarSugestao_(c[CLI.TEL])) return; // antifadiga (cooldown/silenciado)
-      if (usaTemplate) enviarWhatsAppTemplate_(c[CLI.TEL], 'reativacao_cliente', [c[CLI.NOME], String(dias), linkAgendamento_()]);
-      else enviarWhatsApp_(c[CLI.TEL], 'Olá, ' + c[CLI.NOME] + '! Já faz ' + dias + ' dias desde o último corte. Que tal renovar o visual? 💈 ' + linkAgendamento_());
+      var enviado = usaTemplate
+        ? enviarWhatsAppTemplate_(c[CLI.TEL], 'reativacao_cliente', [c[CLI.NOME], String(dias), linkAgendamento_()], 'marketing')
+        : enviarWhatsApp_(c[CLI.TEL], 'Olá, ' + c[CLI.NOME] + '! Já faz ' + dias + ' dias desde o último corte. Que tal renovar o visual? 💈 ' + linkAgendamento_(), 'marketing');
       registrarSugestaoEnviada_(c[CLI.TEL]);
       registrarUltimoLembrete_(c[CLI.ID], c[CLI.ULTIMO_LEM], hoje + '_reativ');
-      registrarMetrica_('reativacao_enviada', 1, { clienteID:c[CLI.ID], diasInativo:dias });
+      if (enviado) registrarMetrica_('reativacao_enviada', 1, { clienteID:c[CLI.ID], diasInativo:dias });
     }
   });
 }
@@ -3133,6 +3228,7 @@ function verificarFeedback() {
     var alvo = comLockOperacao_(function() {
       var atual = findRow_(SHEETS.AGENDAMENTOS, AG.ID, a[AG.ID]);
       if (!atual || !npsDaConclusao_(atual.obj)) return null;
+      if (!podeEnviarMensagem_(atual.obj[AG.TEL], 'avaliacao', 'whatsapp')) return null;
       var chave = 'nps_' + a[AG.ID];
       if (jaProcessou_(chave)) return null;
       marcarProcessado_(chave);
@@ -3140,7 +3236,7 @@ function verificarFeedback() {
     });
     if (!alvo || !alvo.tel) return;
     setEstado_(telLimpo_(alvo.tel), { etapa:'NPS', agId:alvo.id });
-    enviarWhatsApp_(alvo.tel, 'Obrigado pela preferência 💈 Como foi sua experiência hoje? Avalie de 1 a 5 ⭐');
+    enviarWhatsApp_(alvo.tel, 'Obrigado pela preferência 💈 Como foi sua experiência hoje? Avalie de 1 a 5 ⭐', 'avaliacao');
   });
 }
 
@@ -3304,7 +3400,7 @@ function processarWebhookMP_(e, body) {
       var rc = findClienteByTel_(telLimpo_(o[AG.TEL])); if (rc) emailCli = rc.obj[CLI.EMAIL] || '';
       criarEventoCalendar_(agId, o[AG.DATA], o[AG.HORA], Number(o[AG.DUR])||45, o[AG.NOME], o[AG.SERV], o[AG.TEL], emailCli);
       enviarConfirmacaoWhatsApp_(o[AG.TEL], o[AG.NOME], o[AG.SERV], o[AG.DATA], o[AG.HORA], Number(o[AG.DUR])||45, Number(o[AG.PRECO])||0);
-      enviarEmailConfirmacao_(emailCli, o[AG.NOME], o[AG.SERV], o[AG.DATA], o[AG.HORA], Number(o[AG.DUR])||45, Number(o[AG.PRECO])||0);
+      enviarEmailConfirmacao_(o[AG.TEL], emailCli, o[AG.NOME], o[AG.SERV], o[AG.DATA], o[AG.HORA], Number(o[AG.DUR])||45, Number(o[AG.PRECO])||0);
       notificarDonoNovoAgendamento_(o[AG.NOME], o[AG.SERV], o[AG.DATA], o[AG.HORA]);
     } finally { lock.releaseLock(); }
   } catch (err) { logErro_('processarWebhookMP', err); }
@@ -3373,8 +3469,10 @@ function ordenarFila_(itens) {
   });
 }
 function verificarFilaEspera_(data, hora) {
-  var candidatos = ordenarFila_(filaInteressados_(data, hora));
-  if (candidatos.length) notificarFilaEspera_(candidatos[0], data, hora);
+  var candidato = ordenarFila_(filaInteressados_(data, hora)).find(function(item){
+    return podeEnviarMensagem_(item[FE.TEL], 'atendimento', 'whatsapp');
+  });
+  if (candidato) notificarFilaEspera_(candidato, data, hora);
 }
 function notificarFilaEspera_(item, data, hora) {
   var r = findRow_(SHEETS.FILA_ESPERA, FE.ID, item[FE.ID]); if (!r) return;
@@ -3385,7 +3483,7 @@ function notificarFilaEspera_(item, data, hora) {
   setEstado_(telLimpo_(item[FE.TEL]), { etapa:'AGUARDANDO_FILA', feId:item[FE.ID], data:(data||item[FE.DATA]), hora:(hora||item[FE.HORA]), servico:item[FE.SERV] });
   enviarWhatsApp_(item[FE.TEL],
     item[FE.NOME] + ', abriu um horário! 🎉\n\n📅 ' + dataBR_(data||item[FE.DATA]) + '\n⏰ ' + (hora||item[FE.HORA]) + '\n💈 ' + item[FE.SERV] +
-    '\n\nQuer garantir? Responda S para confirmar. Você tem 30 minutos.');
+    '\n\nQuer garantir? Responda S para confirmar. Você tem 30 minutos.', 'atendimento');
 }
 function verificarFilaExpirada() {
   var agora = new Date();
@@ -3477,7 +3575,10 @@ function criarEventoCalendar_(agId, data, horario, duracao, nome, servico, tel, 
       location: getConfig_().barbearia.endereco || '',
     };
     // convida o cliente como convidado (recebe convite + lembrete do Google) — SEÇÃO 32
-    if (email && validarEmail_(email)) { opts.guests = email; opts.sendInvites = true; }
+    if (email && validarEmail_(email) && podeEnviarMensagem_(tel, 'atendimento', 'email')) {
+      opts.guests = email;
+      opts.sendInvites = true;
+    }
     var ev = cal.createEvent(servico + ' — ' + nome, ini, fim, opts);
     var eid = ev.getId();
     salvarEventoId_(agId, eid);
@@ -3539,7 +3640,7 @@ function enviarConfirmacaoWhatsApp_(tel, nome, servico, data, horario, duracao, 
     + '💈 ' + servico + '\n📅 ' + dataBR_(data) + '\n⏰ ' + horario + ' (' + duracao + 'min)\n💰 R$ ' + preco
     + (end ? ('\n📍 ' + end) : '')
     + '\n\nResponda C para confirmar presença ou CANCELAR se precisar desmarcar.';
-  return enviarWhatsApp_(tel, msg);
+  return enviarWhatsApp_(tel, msg, 'atendimento');
 }
 
 // ── E-mail transacional (SEÇÃO 32) — confirmação via GmailApp/MailApp ────────
@@ -3555,7 +3656,7 @@ function emailLimpo_(e) { return String(e || '').trim().toLowerCase(); }
 // O convite do Google Calendar (sendInvites:true) JÁ envia um e-mail profissional
 // ao cliente (SEÇÃO 32.5). Este envio MailApp é um e-mail extra OPCIONAL e
 // desligado por padrão (EMAIL_ATIVO=0). SEÇÃO 39.2: checar cota antes de enviar.
-function enviarEmailConfirmacao_(email, nome, servico, data, horario, duracao, preco) {
+function enviarEmailConfirmacao_(tel, email, nome, servico, data, horario, duracao, preco) {
   if (getSecret_(PROP.EMAIL_ATIVO) !== '1') return false; // desligado por padrão
   email = emailLimpo_(email);
   if (!validarEmail_(email)) return false;
@@ -3574,6 +3675,7 @@ function enviarEmailConfirmacao_(email, nome, servico, data, horario, duracao, p
     + '</table>'
     + '<p style="font-size:13px;color:#666">Adicionamos um convite ao seu Google Agenda. Para cancelar, responda nosso WhatsApp.</p>'
     + '</div></div>';
+  if (!podeEnviarMensagem_(tel, 'atendimento', 'email')) return false;
   try { MailApp.sendEmail({ to: email, subject: assunto, htmlBody: corpo, name: b.nome || 'AQUINO' }); return true; }
   catch (e) { logErro_('enviarEmailConfirmacao', e); return false; }
 }
@@ -3930,7 +4032,7 @@ function verificarSinalExpiradoComLock_() {
     removerEventoCalendar_(a[AG.ID]);              // libera o slot (se houver evento)
     verificarFilaEspera_(a[AG.DATA], a[AG.HORA]);  // notifica o 1º da fila
     var tel = telLimpo_(a[AG.TEL]);
-    if (tel) enviarWhatsApp_(tel, 'Olá! Sua reserva de ' + a[AG.SERV] + ' em ' + dataBR_(a[AG.DATA]) + ' às ' + a[AG.HORA] + ' foi cancelada porque o sinal não foi pago em 30 minutos. O horário já foi liberado — se ainda quiser, é só agendar de novo. 💈');
+    if (tel) enviarWhatsApp_(tel, 'Olá! Sua reserva de ' + a[AG.SERV] + ' em ' + dataBR_(a[AG.DATA]) + ' às ' + a[AG.HORA] + ' foi cancelada porque o sinal não foi pago em 30 minutos. O horário já foi liberado — se ainda quiser, é só agendar de novo. 💈', 'atendimento');
   });
 }
 
