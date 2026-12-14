@@ -2033,6 +2033,15 @@ const FinanceiroPage = () => {
 };
 
 // ─── AGENDA PAGE ──────────────────────────────────────────────────────────
+const NOVO_AGENDAMENTO_ETAPAS = [
+  { id:"cliente", titulo:"Cliente" },
+  { id:"servico", titulo:"Serviço" },
+  { id:"profissional", titulo:"Profissional" },
+  { id:"data", titulo:"Data" },
+  { id:"horario", titulo:"Horário" },
+  { id:"resumo", titulo:"Resumo" },
+];
+
 const NewAppointment = ({ onClose, time }) => {
   const toast = useToast();
   const live = useLive();
@@ -2041,27 +2050,54 @@ const NewAppointment = ({ onClose, time }) => {
   const [erroCatalogo, setErroCatalogo] = useState("");
   const [consulta, setConsulta] = useState(null);
   const [revisao, atualizarHorarios] = useState(0);
-  const [error, setError] = useState("");
+  const [etapa, setEtapa] = useState(0);
+  const [erroEtapa, setErroEtapa] = useState(null);
+  const [erroConfirmacao, setErroConfirmacao] = useState("");
   const [novoEnviando, setNovoEnviando] = useState(false);
-  const [novoForm, setNovoForm] = useState({ nome:"", telefone:"", servId:"", barbeiroId:"", data:"", hora:time || "" });
-  const setNF = patch => setNovoForm(f => ({ ...f, ...patch }));
+  const [novoForm, setNovoForm] = useState({ nome:"", telefone:"", servId:"", barbeiroId:"", data:"", hora:"" });
+  const headingRef = useRef(null);
+  const previousStep = useRef(0);
+  const fieldsRef = useRef({});
+  const enviandoRef = useRef(false);
+  const horaInicialRef = useRef(time || "");
+  const requestIdRef = useRef("");
+  if (!requestIdRef.current) requestIdRef.current = "adm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10);
+  const setNF = patch => {
+    setNovoForm(form => ({ ...form, ...patch }));
+    setErroEtapa(null);
+    setErroConfirmacao("");
+  };
   const { servId, barbeiroId, data, hora } = novoForm;
   const conf = ENV.hasBackend ? catalogo : configLocal;
-  const servicos = (conf?.servicos || []).filter(s => s.ativo !== false);
-  const sv = servicos.find(s => String(s.id) === servId);
+  const servicos = (conf?.servicos || []).filter(servico => servico.ativo !== false);
+  const sv = servicos.find(servico => String(servico.id) === servId);
   const preview = sv && valoresServico(sv, barbeiroId);
   const chave = JSON.stringify([data, servId, barbeiroId, revisao]);
   const resposta = consulta?.chave === chave ? consulta : null;
-  const slots = ENV.hasBackend ? resposta?.slots || [] : preview && data ? horariosDemo(data, preview.duracao, conf) : [];
+  const slotsDemo = useMemo(
+    () => preview && data ? horariosDemo(data, preview.duracao, conf) : [],
+    [data, preview?.duracao, conf],
+  );
+  const slots = ENV.hasBackend ? resposta?.slots || [] : slotsDemo;
   const cotacao = resposta?.cotacao;
   const valores = cotacao || preview;
+  const profissional = (conf?.barbeiros || []).find(item => String(item.id) === barbeiroId);
+  const etapaAtual = NOVO_AGENDAMENTO_ETAPAS[etapa];
+  const etapaFinal = NOVO_AGENDAMENTO_ETAPAS.length - 1;
+  const erroEtapaId = "novo-agendamento-erro-" + etapa;
+  const carregandoHorarios = ENV.hasBackend && !!data && !!servId && !resposta;
+
+  useEffect(() => {
+    if (previousStep.current !== etapa) headingRef.current?.focus({ preventScroll:true });
+    previousStep.current = etapa;
+  }, [etapa]);
 
   useEffect(() => {
     if (!ENV.hasBackend) return;
     let ativa = true;
-    api.getConfig().then(r => {
-      if (!r?.config || !Array.isArray(r.config.servicos)) throw new Error();
-      if (ativa) setCatalogo(r.config);
+    api.getConfig().then(respostaConfig => {
+      if (!respostaConfig?.config || !Array.isArray(respostaConfig.config.servicos)) throw new Error();
+      if (ativa) setCatalogo(respostaConfig.config);
     }).catch(() => {
       if (ativa) setErroCatalogo("Não foi possível carregar o catálogo. Feche o formulário e tente novamente.");
     });
@@ -2071,86 +2107,228 @@ const NewAppointment = ({ onClose, time }) => {
   useEffect(() => {
     if (!ENV.hasBackend || !data || !servId) return;
     let ativa = true;
-    api.slotsManual(adminKeyStore.get(), { data, barbeiroId, servicos:[{ id:servId }] }).then(r => {
-      if (!r?.cotacao || !Array.isArray(r.slots)) {
-        const error = r?.error === "Ação não reconhecida" ? "" : r?.error;
-        throw new Error(error || "O servidor precisa da atualização de horários por profissional.");
+    api.slotsManual(adminKeyStore.get(), { data, barbeiroId, servicos:[{ id:servId }] }).then(respostaSlots => {
+      if (!respostaSlots?.cotacao || !Array.isArray(respostaSlots.slots)) {
+        const message = respostaSlots?.error === "Ação não reconhecida" ? "" : respostaSlots?.error;
+        throw new Error(message || "O servidor precisa da atualização de horários por profissional.");
       }
-      if (ativa) setConsulta({ chave, slots:r.slots, cotacao:r.cotacao });
-    }).catch(e => {
-      if (ativa) setConsulta({ chave, error:e.message || "Não foi possível consultar os horários." });
+      if (ativa) setConsulta({ chave, slots:respostaSlots.slots, cotacao:respostaSlots.cotacao });
+    }).catch(errorConsulta => {
+      if (ativa) setConsulta({ chave, error:errorConsulta.message || "Não foi possível consultar os horários." });
     });
     return () => { ativa = false; };
   }, [chave, data, servId, barbeiroId]);
 
+  useEffect(() => {
+    if (!hora || !data || !servId) return;
+    if (ENV.hasBackend && !resposta) return;
+    if (!slots.includes(hora)) setNovoForm(form => ({ ...form, hora:"" }));
+  }, [hora, data, servId, chave, resposta?.chave, slots]);
+
   const mudarAgenda = patch => {
-    setError("");
-    setNF({ ...patch, hora:data && servId ? "" : hora });
-    atualizarHorarios(n => n + 1);
+    const mudouData = Object.prototype.hasOwnProperty.call(patch, "data");
+    const horaPreservada = mudouData && !data && patch.data ? horaInicialRef.current : "";
+    if (mudouData) horaInicialRef.current = "";
+    setNovoForm(form => ({ ...form, ...patch, hora:horaPreservada }));
+    setErroEtapa(null);
+    setErroConfirmacao("");
+    setConsulta(null);
+    atualizarHorarios(revisaoAtual => revisaoAtual + 1);
   };
-  const handleNovoSubmit = async () => {
-    if (novoEnviando) return;
-    setError("");
-    if (!novoForm.nome.trim() || !novoForm.telefone.trim() || !sv || !data || !slots.includes(hora)) {
-      setError("Preencha nome, telefone, serviço, data e escolha um horário disponível."); return;
+  const exibirErroEtapa = (message, field) => {
+    setErroEtapa({ message, field });
+    if (field) requestAnimationFrame(() => {
+      const control = fieldsRef.current[field];
+      if (control && !control.disabled) control.focus();
+    });
+  };
+  const avancarEtapa = () => {
+    setErroEtapa(null);
+    setErroConfirmacao("");
+    if (etapaAtual.id === "cliente") {
+      if (!novoForm.nome.trim()) return exibirErroEtapa("Informe o nome do cliente.", "nome");
+      if (!novoForm.telefone.trim()) return exibirErroEtapa("Informe o telefone ou WhatsApp do cliente.", "telefone");
     }
-    if (!ENV.hasBackend) { setError("O agendamento só pode ser salvo com o painel conectado."); return; }
-    if (!cotacao) return;
+    if (etapaAtual.id === "servico" && !sv) return exibirErroEtapa("Escolha um serviço.", "servico");
+    if (etapaAtual.id === "data" && !data) return exibirErroEtapa("Escolha uma data.", "data");
+    if (etapaAtual.id === "horario" && !slots.includes(hora)) {
+      return exibirErroEtapa("Escolha um horário disponível para continuar.", slots.length ? "hora" : null);
+    }
+    setEtapa(etapaAtualIndex => Math.min(etapaFinal, etapaAtualIndex + 1));
+  };
+  const voltarEtapa = () => {
+    setErroEtapa(null);
+    setErroConfirmacao("");
+    setEtapa(etapaAtualIndex => Math.max(0, etapaAtualIndex - 1));
+  };
+  const handleNovoSubmit = async event => {
+    event?.preventDefault();
+    if (etapa < etapaFinal) {
+      avancarEtapa();
+      return;
+    }
+    if (enviandoRef.current) return;
+    setErroConfirmacao("");
+    if (!sv || !data || !slots.includes(hora)) {
+      setEtapa(NOVO_AGENDAMENTO_ETAPAS.findIndex(item => item.id === "horario"));
+      exibirErroEtapa("Esse horário não está disponível. Escolha outro horário.", slots.length ? "hora" : null);
+      return;
+    }
+    if (!ENV.hasBackend) {
+      setErroConfirmacao("Modo demonstração: nenhum agendamento foi gravado. Conecte o painel para confirmar uma reserva.");
+      return;
+    }
+    if (!cotacao) {
+      setEtapa(NOVO_AGENDAMENTO_ETAPAS.findIndex(item => item.id === "horario"));
+      exibirErroEtapa("A cotação precisa ser atualizada. Consulte os horários e escolha novamente.", null);
+      setConsulta(null);
+      atualizarHorarios(revisaoAtual => revisaoAtual + 1);
+      return;
+    }
+    enviandoRef.current = true;
     setNovoEnviando(true);
     try {
-      const r = await api.agendarManual(adminKeyStore.get(), {
-        nome: novoForm.nome.trim(), telefone: novoForm.telefone.trim(),
-        data, horario: hora, servico: { id: sv.id }, barbeiroId,
-        cotacao: { preco:cotacao.preco, duracao:cotacao.duracao },
+      const respostaAgendamento = await api.agendarManual(adminKeyStore.get(), {
+        nome:novoForm.nome.trim(), telefone:novoForm.telefone.trim(),
+        data, horario:hora, servico:{ id:sv.id }, barbeiroId,
+        requestId:requestIdRef.current,
+        cotacao:{ preco:cotacao.preco, duracao:cotacao.duracao },
       });
-      if (r?.success) {
-        toast(`Agendamento criado: ${novoForm.nome.trim()} · ${data} ${hora} ✓ (recarregue p/ ver na agenda)`, A.green, "check");
+      if (respostaAgendamento?.success) {
+        toast("Agendamento criado: " + novoForm.nome.trim() + " · " + data + " " + hora + " ✓ (recarregue p/ ver na agenda)", A.green, "check");
         onClose();
       } else {
-        setError(r?.error || "Não foi possível criar o agendamento.");
-        setNF({ hora:"" });
-        atualizarHorarios(n => n + 1);
+        const message = respostaAgendamento?.error || "Não foi possível criar o agendamento.";
+        if (/horário não disponível|preço ou a duração mudou|consulte os horários novamente/i.test(message)) {
+          setNovoForm(form => ({ ...form, hora:"" }));
+          setEtapa(NOVO_AGENDAMENTO_ETAPAS.findIndex(item => item.id === "horario"));
+          setErroEtapa({ message:message + " Escolha outro horário disponível.", field:null });
+          setConsulta(null);
+          atualizarHorarios(revisaoAtual => revisaoAtual + 1);
+        } else {
+          setErroConfirmacao(message);
+        }
       }
-    } catch(e){ setError("Falha de rede. Confira a conexão e tente novamente."); }
-    setNovoEnviando(false);
+    } catch(error) {
+      setErroConfirmacao("Falha de rede. Confira a conexão e tente novamente.");
+    } finally {
+      enviandoRef.current = false;
+      setNovoEnviando(false);
+    }
   };
+
+  const vincularCampo = nome => node => { fieldsRef.current[nome] = node; };
+  const erroDoCampo = nome => erroEtapa?.field === nome;
+  const descricaoErroDoCampo = nome => erroDoCampo(nome) ? erroEtapaId : undefined;
+  const dataResumo = data
+    ? new Date(data + "T12:00:00").toLocaleDateString("pt-BR", { weekday:"long", day:"2-digit", month:"long", year:"numeric" })
+    : "—";
+
+  let conteudoEtapa;
+  if (etapaAtual.id === "cliente") {
+    conteudoEtapa = <>
+      <h3 className="aq-booking-step-title" id={"novo-agendamento-titulo-" + etapa} data-stage-heading ref={headingRef} tabIndex={-1}>Dados do cliente</h3>
+      <p className="aq-booking-step-copy">Informe quem ficará vinculado a esta reserva.</p>
+      <div className="aq-form-grid">
+        <label>Nome do cliente<input ref={vincularCampo("nome")} className="aq-input" name="nome" autoComplete="name" required data-initial-focus
+          value={novoForm.nome} aria-invalid={erroDoCampo("nome") || undefined} aria-describedby={descricaoErroDoCampo("nome")}
+          onChange={event => setNF({ nome:event.target.value })}/></label>
+        <label>Telefone / WhatsApp<input ref={vincularCampo("telefone")} className="aq-input" type="tel" name="telefone" autoComplete="tel" required
+          value={novoForm.telefone} aria-invalid={erroDoCampo("telefone") || undefined} aria-describedby={descricaoErroDoCampo("telefone")}
+          onChange={event => setNF({ telefone:event.target.value })}/></label>
+      </div>
+    </>;
+  } else if (etapaAtual.id === "servico") {
+    conteudoEtapa = <>
+      <h3 className="aq-booking-step-title" id={"novo-agendamento-titulo-" + etapa} data-stage-heading ref={headingRef} tabIndex={-1}>Escolha o serviço</h3>
+      <p className="aq-booking-step-copy">O preço e a duração seguem o catálogo atual.</p>
+      {ENV.hasBackend && !catalogo && !erroCatalogo && <p className="aq-booking-inline-note" role="status">Carregando catálogo…</p>}
+      {erroCatalogo && <p className="aq-form-error" role="alert">{erroCatalogo}</p>}
+      <label>Serviço<select ref={vincularCampo("servico")} className="aq-input" name="servico" required value={servId}
+        aria-invalid={erroDoCampo("servico") || undefined} aria-describedby={descricaoErroDoCampo("servico")}
+        onChange={event => mudarAgenda({ servId:event.target.value })}>
+        <option value="">Selecione um serviço</option>
+        {servicos.map(item => <option key={item.id} value={item.id}>{item.nome}</option>)}
+      </select></label>
+      {sv && valores && <p className="aq-booking-quote" role="status"><strong>{moneyBRL.format(valores.preco)}</strong><span>{valores.duracao} min</span></p>}
+      {!servicos.length && !erroCatalogo && <p className="aq-booking-inline-note" role="status">Nenhum serviço ativo está disponível no catálogo.</p>}
+    </>;
+  } else if (etapaAtual.id === "profissional") {
+    conteudoEtapa = <>
+      <h3 className="aq-booking-step-title" id={"novo-agendamento-titulo-" + etapa} data-stage-heading ref={headingRef} tabIndex={-1}>Escolha o profissional</h3>
+      <p className="aq-booking-step-copy">A escolha é opcional. Você também pode deixar o profissional em aberto.</p>
+      <label>Profissional<select className="aq-input" name="barbeiroId" value={barbeiroId} onChange={event => mudarAgenda({ barbeiroId:event.target.value })}>
+        <option value="">Sem profissional definido</option>
+        {(conf?.barbeiros || []).filter(item => item.ativo !== false).map(item => <option key={item.id} value={item.id}>{item.nome}</option>)}
+      </select></label>
+    </>;
+  } else if (etapaAtual.id === "data") {
+    conteudoEtapa = <>
+      <h3 className="aq-booking-step-title" id={"novo-agendamento-titulo-" + etapa} data-stage-heading ref={headingRef} tabIndex={-1}>Escolha a data</h3>
+      <p className="aq-booking-step-copy">A disponibilidade será consultada para o serviço e profissional selecionados.</p>
+      <label>Data<input ref={vincularCampo("data")} className="aq-input" type="date" name="data" required value={data}
+        aria-invalid={erroDoCampo("data") || undefined} aria-describedby={descricaoErroDoCampo("data")}
+        onChange={event => mudarAgenda({ data:event.target.value })}/></label>
+    </>;
+  } else if (etapaAtual.id === "horario") {
+    conteudoEtapa = <>
+      <h3 className="aq-booking-step-title" id={"novo-agendamento-titulo-" + etapa} data-stage-heading ref={headingRef} tabIndex={-1}>Escolha o horário</h3>
+      <p className="aq-booking-step-copy">{dataResumo}{valores ? " · " + valores.duracao + " min" : ""}</p>
+      {carregandoHorarios && <p className="aq-booking-inline-note" role="status">Consultando horários…</p>}
+      {resposta?.error && <div className="aq-booking-query-error" role="alert" id="novo-agendamento-erro-consulta">
+        <span>{resposta.error}</span>
+        <button className="aq-btn" type="button" onClick={() => { setErroEtapa(null); setConsulta(null); atualizarHorarios(revisaoAtual => revisaoAtual + 1); }}>Tentar novamente</button>
+      </div>}
+      {data && servId && !carregandoHorarios && !resposta?.error && !slots.length && <p className="aq-booking-inline-note" role="status">Sem horários disponíveis nessa data. Volte para escolher outro dia.</p>}
+      <label>Horário<select ref={vincularCampo("hora")} className="aq-input" name="hora" required value={slots.includes(hora) ? hora : ""}
+        disabled={carregandoHorarios || !!resposta?.error || !slots.length}
+        aria-invalid={erroDoCampo("hora") || undefined}
+        aria-describedby={[descricaoErroDoCampo("hora"), resposta?.error ? "novo-agendamento-erro-consulta" : undefined].filter(Boolean).join(" ") || undefined}
+        onChange={event => setNF({ hora:event.target.value })}>
+        <option value="">Selecione um horário</option>
+        {slots.map(slot => <option key={slot} value={slot}>{slot}</option>)}
+      </select></label>
+    </>;
+  } else {
+    conteudoEtapa = <>
+      <h3 className="aq-booking-step-title" id={"novo-agendamento-titulo-" + etapa} data-stage-heading ref={headingRef} tabIndex={-1}>Confira os dados da reserva</h3>
+      <p className="aq-booking-step-copy">Revise as escolhas antes de confirmar.</p>
+      <dl className="aq-booking-summary">
+        <div><dt>Cliente</dt><dd>{novoForm.nome.trim()}<small>{novoForm.telefone.trim()}</small></dd></div>
+        <div><dt>Serviço</dt><dd>{sv?.nome || "—"}</dd></div>
+        <div><dt>Profissional</dt><dd>{profissional?.nome || "Sem profissional definido"}</dd></div>
+        <div><dt>Data e horário</dt><dd>{dataResumo}<small>{hora || "—"}</small></dd></div>
+        <div className="aq-booking-summary-total"><dt>Valor e duração</dt><dd>{valores ? moneyBRL.format(valores.preco) + " · " + valores.duracao + " min" : "Cotação indisponível"}</dd></div>
+      </dl>
+      {erroConfirmacao && <p className="aq-form-error" role="alert">{erroConfirmacao}</p>}
+    </>;
+  }
 
   return (
     <AdminDialog title="Novo agendamento" variant="aq-form-dialog" onClose={onClose} busy={novoEnviando}>
-      <form className="aq-booking-form" onSubmit={event => { event.preventDefault(); void handleNovoSubmit(); }}>
+      <form className="aq-booking-form" noValidate onSubmit={handleNovoSubmit}>
         <div className="aq-dialog-body">
+          <div className="aq-booking-progress">
+            <div><span>Etapa {etapa + 1} de {NOVO_AGENDAMENTO_ETAPAS.length}</span><strong>{etapaAtual.titulo}</strong></div>
+            <progress max={NOVO_AGENDAMENTO_ETAPAS.length} value={etapa + 1} aria-label={"Etapa " + (etapa + 1) + " de " + NOVO_AGENDAMENTO_ETAPAS.length + ": " + etapaAtual.titulo}/>
+          </div>
           <p className="aq-form-note">{ENV.hasBackend
             ? (live.perfil === "admin" ? "Agendamento manual, sem cobrança de sinal." : "O sinal segue as regras do agendamento online.")
-            : "Em modo demonstração, o formulário pode ser preenchido para teste."}</p>
-          <div className="aq-form-grid">
-            <label>Nome do cliente<input className="aq-input" name="nome" autoComplete="name" required value={novoForm.nome} onChange={event => setNF({ nome: event.target.value })}/></label>
-            <label>Telefone / WhatsApp<input className="aq-input" type="tel" name="telefone" autoComplete="tel" required value={novoForm.telefone} onChange={event => setNF({ telefone: event.target.value })}/></label>
-            <label>Serviço<select className="aq-input" required value={servId} onChange={event => mudarAgenda({ servId: event.target.value })}>
-              <option value="">Selecione um serviço</option>
-              {servicos.map(item => <option key={item.id} value={item.id}>{item.nome}</option>)}
-            </select></label>
-            <label>Barbeiro (opcional)<select className="aq-input" value={barbeiroId} onChange={event => mudarAgenda({ barbeiroId: event.target.value })}>
-              <option value="">Sem profissional definido</option>
-              {(conf?.barbeiros || []).filter(item => item.ativo !== false).map(item => <option key={item.id} value={item.id}>{item.nome}</option>)}
-            </select></label>
-            <label>Data<input className="aq-input" type="date" required value={data} onChange={event => mudarAgenda({ data: event.target.value })}/></label>
-            <label>Horário<select className="aq-input" required value={slots.includes(hora) ? hora : ""} disabled={!slots.length} onChange={event => setNF({ hora: event.target.value })}>
-              <option value="">Selecione um horário</option>
-              {slots.map(h => <option key={h} value={h}>{h}</option>)}
-            </select></label>
-          </div>
-          {valores && <p role="status">{moneyBRL.format(valores.preco)} · {valores.duracao} min</p>}
-          {ENV.hasBackend && !catalogo && !erroCatalogo && <p role="status">Carregando catálogo…</p>}
-          {erroCatalogo && <p role="alert" className="aq-form-error">{erroCatalogo}</p>}
-          {data && servId && ENV.hasBackend && !resposta && <p role="status">Consultando horários…</p>}
-          {resposta?.error && <p role="alert" className="aq-form-error">{resposta.error} <button className="aq-btn" type="button" onClick={() => atualizarHorarios(n => n + 1)}>Tentar novamente</button></p>}
-          {data && servId && (!ENV.hasBackend || resposta?.slots) && !slots.length && <p role="status">Sem horários disponíveis nessa data.</p>}
+            : "Modo demonstração: use dados fictícios. A reserva não será gravada."}</p>
+          <section className="aq-booking-step" aria-labelledby={"novo-agendamento-titulo-" + etapa}>
+            {conteudoEtapa}
+            {erroEtapa?.message && <p className="aq-form-error" id={erroEtapaId} role="alert">{erroEtapa.message}</p>}
+          </section>
         </div>
         <div className="aq-dialog-footer">
-          {error && <p role="alert" className="aq-form-error">{error}</p>}
-          <div>
+          <div className="aq-booking-actions">
             <button className="aq-btn" type="button" onClick={onClose} disabled={novoEnviando}>Cancelar</button>
-            <button className="aq-btn aq-primary" type="submit" disabled={novoEnviando || !slots.includes(hora)}>{novoEnviando ? "Agendando…" : "Criar agendamento"}</button>
+            <div className="aq-booking-actions-next">
+              {etapa > 0 && <button className="aq-btn" type="button" onClick={voltarEtapa} disabled={novoEnviando}>Voltar</button>}
+              {etapa < etapaFinal
+                ? <button className="aq-btn aq-primary" type="button" onClick={avancarEtapa}>Continuar</button>
+                : <button className="aq-btn aq-primary" type="button" onClick={() => { void handleNovoSubmit(); }} disabled={novoEnviando}>{novoEnviando ? "Agendando…" : "Confirmar agendamento"}</button>}
+            </div>
           </div>
         </div>
       </form>

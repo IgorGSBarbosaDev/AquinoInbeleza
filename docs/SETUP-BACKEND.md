@@ -94,6 +94,11 @@ antecedência e sinal e também escolhe os horários dentro do expediente, respe
 os bloqueios. Se um Google Agenda vinculado ficar indisponível, a consulta e a
 gravação informam o erro. No reagendamento, valem os valores gravados na reserva original.
 
+O cadastro interno em etapas utiliza os contratos atuais de `slotsAdmin` e
+`agendamento` para cliente, serviço, profissional, data e horário. A integração
+de recursos e intervalos permanece pendente das issues #9 e #10; este fluxo não
+envia campos para esses conceitos antes que os contratos correspondentes estejam definidos.
+
 A versão do site e a do Apps Script precisam oferecer o mesmo contrato. A
 primeira gravação adiciona o cabeçalho `BarbeiroID` na coluna R, se livre, e
 preserva as linhas anteriores. Se a coluna R já contém dados personalizados,
