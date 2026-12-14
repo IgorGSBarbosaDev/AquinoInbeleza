@@ -16,11 +16,18 @@ export function fixtureMesclagem() {
     return {
       getSheetId:() => data.id,
       getMaxColumns:() => data.columns,
+      getLastRow:() => data.rows.length,
       getDataRange:() => ({ getValues:() => {
         const width = Math.max(1, ...data.rows.map(row => row.length));
         return data.rows.map(row => Array.from({ length:width }, (_, i) => row[i] ?? ""));
       } }),
-      getRange:(r, c) => ({ setValue:v => { data.rows[r-1][c-1] = v; } }),
+      getRange:(r, c, height = 1) => ({
+        getValue:() => data.rows[r - 1]?.[c - 1] ?? "",
+        isBlank:() => data.rows.slice(r - 1, r - 1 + height).every(row => row[c - 1] == null || row[c - 1] === ""),
+        setValue:v => { data.rows[r-1][c-1] = v; },
+      }),
+      insertColumnsAfter:(_, count) => { data.columns += count; },
+      clearContents:() => { data.rows = []; },
       appendRow:row => data.rows.push(Array.from(row)),
     };
   }
@@ -68,6 +75,8 @@ export function fixtureMesclagem() {
       getProperty:key => secrets[key] ?? "",
       getProperties:() => ({ ...secrets }),
       setProperty:(key, value) => { secrets[key] = value; },
+      setProperties:values => Object.assign(secrets, values),
+      deleteProperty:key => { delete secrets[key]; },
     }) },
     LockService:{ getScriptLock:() => ({
       tryLock:() => { if (control.busy || locked) return false; locked = true; return true; },
