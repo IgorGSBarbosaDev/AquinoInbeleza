@@ -30,7 +30,7 @@ var HEADERS = {
   // Origem, indicador, datas de atribuição e código também são append-only (P:T).
   CLIENTES:     ['ClienteID','Telefone','Nome','NomeAbreviado','UltimoAgendamento','TotalAgendamentos','IntervaloDias','Nascimento','UltimoLembrete','Email','Dependentes','Foto','Bloqueado','Pontos','MescladoPara','Origem','IndicadorID','OrigemEm','CodigoIndicacao','IndicacaoEm'],
   // Para (col O) também é append-only: nome do dependente quando o atendimento é p/ um filho.
-  AGENDAMENTOS: ['ID','Nome','NomeAbreviado','Telefone','ClienteID','Servico','Duracao','Data','Horario','Preco','Status','CriadoEm','SinalStatus','Barbeiro','Para','Observacao','HistoricoPresenca','BarbeiroID'],
+  AGENDAMENTOS: ['ID','Nome','NomeAbreviado','Telefone','ClienteID','Servico','Duracao','Data','Horario','Preco','Status','CriadoEm','SinalStatus','Barbeiro','Para','Observacao','HistoricoPresenca','BarbeiroID','IntervaloMin'],
   FINANCEIRO:   ['Data','Tipo','Categoria','Descricao','Valor','Profissional','AgendamentoID','FormaPagamento','Status'],
   SERVICOS:     ['ID','Nome','Preco','Duracao','Ativo'],
   FEEDBACKS:    ['Timestamp','ClienteID','Telefone','AgendamentoID','Nota','Comentario','ResultadoSorteio'],
@@ -52,7 +52,7 @@ var HEADERS = {
 
 // Índices de coluna (0-based) — espelham os mnemônicos do master
 var CLI = { ID:0, TEL:1, NOME:2, ABREV:3, ULTIMO_AG:4, TOTAL:5, INTERVALO:6, NASC:7, ULTIMO_LEM:8, EMAIL:9, DEP:10, FOTO:11, BLOQ:12, PONTOS:13, MESCLADO:14, ORIGEM:15, INDICADOR_ID:16, ORIGEM_EM:17, CODIGO_INDICACAO:18, INDICACAO_EM:19 };
-var AG  = { ID:0, NOME:1, ABREV:2, TEL:3, CLI_ID:4, SERV:5, DUR:6, DATA:7, HORA:8, PRECO:9, STATUS:10, CRIADO:11, SINAL:12, BARBEIRO:13, PARA:14, OBS:15, PRESENCA_HIST:16, BARBEIRO_ID:17 };
+var AG  = { ID:0, NOME:1, ABREV:2, TEL:3, CLI_ID:4, SERV:5, DUR:6, DATA:7, HORA:8, PRECO:9, STATUS:10, CRIADO:11, SINAL:12, BARBEIRO:13, PARA:14, OBS:15, PRESENCA_HIST:16, BARBEIRO_ID:17, INTERVALO:18 };
 var MP_ = { ID:0, TS:1, TIPO:2, DESTINO:3, CONTEUDO:4, TENTATIVAS:5, ERRO:6, STATUS:7, CATEGORIA:8 };
 var PREFERENCIAS_PADRAO = { atendimento_whatsapp:true, atendimento_email:true, avaliacao_whatsapp:true, marketing_whatsapp:false };
 
@@ -1199,13 +1199,16 @@ function cotacaoReserva_(b, cfg, profissional, manual) {
         item.nome && nomeProfissional_(s.nome) === nomeProfissional_(item.nome);
     });
     // Mantém a entrada manual avulsa do contrato legado (sem ID de catálogo).
-    if (!servico) return manual && item.id == null && item.nome ? item : null;
+    if (!servico) return manual && item.id == null && item.nome
+      ? { nome:item.nome, preco:item.preco, duracao:item.duracao, intervalo:0 }
+      : null;
     if (!manual && servico.ativo === false) return null;
     var ajuste = profissional && (servico.porProfissional || {})[profissional.id];
     return {
       nome:servico.nome,
       preco:ajuste && ajuste.preco != null ? ajuste.preco : servico.preco,
       duracao:ajuste && ajuste.duracao != null ? ajuste.duracao : servico.duracao,
+      intervalo:ajuste && ajuste.intervalo != null ? ajuste.intervalo : (servico.intervalo || 0),
     };
   });
   if (!fonte.every(Boolean)) return null;
@@ -1215,8 +1218,9 @@ function cotacaoReserva_(b, cfg, profissional, manual) {
     return t + (minutos > 0 ? minutos : 45);
   }, 0);
   if (!nome || duracao < 1 || duracao > 1440) return null;
+  var intervalo = fonte.reduce(function(max, s){ return Math.max(max, Number(s.intervalo) || 0); }, 0);
   var desconto = calcularDescontoMulti_(fonte, !manual && lista.length > 1 ? cfg.descontos : null);
-  return { servico:nome, duracao:duracao, preco:desconto.total, bruto:desconto.bruto, pct:desconto.pct, economia:desconto.economia };
+  return { servico:nome, duracao:duracao, intervalo:intervalo, preco:desconto.total, bruto:desconto.bruto, pct:desconto.pct, economia:desconto.economia };
 }
 
 function celulaAgenda_(v, formato) {
@@ -1241,7 +1245,7 @@ function agendaDoDia_(data, cfg, profissional, ignorarId) {
       !(cfg.barbeiros || []).some(function(p){ return nomeProfissional_(p.nome) === nome; });
   }).map(function(a){
     var ini = toMin_(celulaAgenda_(a[AG.HORA], 'HH:mm'));
-    return { ini:ini, fim:ini + (Number(a[AG.DUR]) || 45) };
+    return { ini:ini, fim:ini + (Number(a[AG.DUR]) || 45) + (Number(a[AG.INTERVALO]) || 0) };
   });
   var bloqueios = bloqueiosDoDia_(data);
   if (!bloqueios) return { erro:'Não foi possível verificar os bloqueios da agenda. Tente novamente.' };
@@ -1255,7 +1259,7 @@ function agendaDoDia_(data, cfg, profissional, ignorarId) {
   };
 }
 
-function horarioDisponivel_(agenda, data, horario, duracao, cfg, manual, agora) {
+function horarioDisponivel_(agenda, data, horario, duracao, cfg, manual, agora, intervalo) {
   if (agenda.fechado || !/^([01]\d|2[0-3]):[0-5]\d$/.test(horario)) return false;
   if (!manual) {
     var op = cfg.operacao || {};
@@ -1263,7 +1267,7 @@ function horarioDisponivel_(agenda, data, horario, duracao, cfg, manual, agora) 
     if (inicio < agora + (Number(op.antecedencia) || 0) * 60000 ||
         inicio > agora + (Number(op.antecedenciaMaxDias) || 60) * 86400000) return false;
   }
-  var ini = toMin_(horario), fim = ini + duracao;
+  var ini = toMin_(horario), fim = ini + duracao + (Number(intervalo) || 0);
   return ini >= agenda.abre && fim <= agenda.fecha &&
     (ini - agenda.abre) % agenda.passo === 0 &&
     !agenda.ocupados.some(function(i){ return ini < i.fim && fim > i.ini; });
@@ -1287,6 +1291,7 @@ function actionSlots_(p, manual) {
     if (!podeReagendar_(r.obj[AG.STATUS])) return { success:false, error:'Este agendamento não pode ser reagendado' };
     profissional = profissionalDaLinha_(r.obj, cfg);
     cotacao = { preco:Number(r.obj[AG.PRECO]) || 0, duracao:Number(r.obj[AG.DUR]) || 45 };
+    if (Number(r.obj[AG.INTERVALO])) cotacao.intervalo = Number(r.obj[AG.INTERVALO]);
   } else {
     profissional = profissionalReserva_(p, cfg);
     if (profissional === undefined) return respostaErro_('barbeiro_invalido');
@@ -1305,7 +1310,7 @@ function actionSlots_(p, manual) {
   var slots = [], agora = Date.now();
   for (var t = agenda.abre; t + duracao <= agenda.fecha; t += agenda.passo) {
     var hora = fromMin_(t);
-    if (horarioDisponivel_(agenda, data, hora, duracao, cfg, manual, agora)) slots.push(hora);
+    if (horarioDisponivel_(agenda, data, hora, duracao, cfg, manual, agora, cotacao && cotacao.intervalo)) slots.push(hora);
   }
   return { slots:slots, fechado:!!agenda.fechado, cotacao:cotacao };
 }
@@ -1379,8 +1384,8 @@ function gravarAgendamento_(b) {
   var cotacao = cotacaoReserva_(b, cfg, profissional, ehAdminManual);
   if (!cotacao) return respostaErro_('servico_invalido');
   var servico = cotacao.servico, duracao = cotacao.duracao, preco = cotacao.preco;
-  if (b.cotacao && (Number(b.cotacao.preco) !== preco || Number(b.cotacao.duracao) !== duracao)) {
-    return { success:false, error:'O preço ou a duração mudou. Consulte os horários novamente.' };
+  if (b.cotacao && (Number(b.cotacao.preco) !== preco || Number(b.cotacao.duracao) !== duracao || (b.cotacao.intervalo != null && Number(b.cotacao.intervalo) !== cotacao.intervalo))) {
+    return { success:false, error:'O preço, a duração ou o intervalo mudou. Consulte os horários novamente.' };
   }
   var observacao = sanitizar_(String(b.observacao || '')).slice(0, 280);
   if (!nome || !tel || !/^\d{4}-\d{2}-\d{2}$/.test(data) || !horario) return respostaErro_('dados_invalidos');
@@ -1396,23 +1401,24 @@ function gravarAgendamento_(b) {
   }
   var agenda = agendaDoDia_(data, cfg, profissional);
   if (agenda.erro) return { success:false, error:agenda.erro };
-  if (!horarioDisponivel_(agenda, data, horario, duracao, cfg, ehAdminManual, Date.now())) {
+  if (!horarioDisponivel_(agenda, data, horario, duracao, cfg, ehAdminManual, Date.now(), cotacao.intervalo)) {
     return { success:false, error:'Horário não disponível' };
   }
 
   var planilha = sheet_(SHEETS.AGENDAMENTOS);
-  var colunaId = AG.BARBEIRO_ID + 1;
+  var colunaId = AG.INTERVALO + 1;
   if (planilha.getMaxColumns() < colunaId) {
     var ultima = planilha.getMaxColumns();
     planilha.insertColumnsAfter(ultima, colunaId - ultima);
   }
-  var cabecalho = planilha.getRange(1, colunaId);
-  var valorCabecalho = cabecalho.getValue();
-  if (!valorCabecalho && planilha.getRange(1, colunaId, Math.max(1, planilha.getLastRow()), 1).isBlank()) {
-    cabecalho.setValue('BarbeiroID');
-  } else if (valorCabecalho !== 'BarbeiroID') {
-    return { success:false, error:'A coluna de ID do profissional está ocupada. Confira a planilha de agendamentos.' };
+  var colunasReserva = [[AG.BARBEIRO_ID + 1, 'BarbeiroID'], [AG.INTERVALO + 1, 'IntervaloMin']];
+  for (var c = 0; c < colunasReserva.length; c++) {
+    var coluna = colunasReserva[c][0], titulo = colunasReserva[c][1];
+    var valorCabecalho = planilha.getRange(1, coluna).getValue();
+    if (valorCabecalho !== titulo && (valorCabecalho || !planilha.getRange(1, coluna, Math.max(1, planilha.getLastRow()), 1).isBlank()))
+      return { success:false, error:'A coluna de ' + titulo + ' está ocupada. Confira a planilha de agendamentos.' };
   }
+  colunasReserva.forEach(function(item){ if (!planilha.getRange(1, item[0]).getValue()) planilha.getRange(1, item[0]).setValue(item[1]); });
 
   var cli = upsertCliente_(nome, tel, data, b.nascimento, b.intervaloDias, b.email,
     serializarDependentes_(b.dependentes), b.foto,
@@ -1429,7 +1435,7 @@ function gravarAgendamento_(b) {
   planilha.appendRow([
     id, sanitizar_(nome), sanitizar_(abrev), tel, cli.id, sanitizar_(servico),
     duracao, data, horario, preco, exigeSinal ? STATUS.AGUARDANDO : STATUS.CONFIRMADO,
-    nowISO_(), exigeSinal ? 'pendente' : '', barbeiro, para, observacao, '', profissional ? profissional.id : '',
+    nowISO_(), exigeSinal ? 'pendente' : '', barbeiro, para, observacao, '', profissional ? profissional.id : '', cotacao.intervalo || 0,
   ]);
   return { success:true, agendamento:ag, clienteId:cli.id, exigeSinal:exigeSinal };
 }
@@ -1591,7 +1597,7 @@ function actionReagendar_(b) {
     var cfg = getConfig_();
     var agenda = agendaDoDia_(data, cfg, profissionalDaLinha_(r.obj, cfg), id);
     if (agenda.erro) return { success:false, error:agenda.erro };
-    if (!horarioDisponivel_(agenda, data, hora, duracao, cfg, perfil === 'admin', Date.now())) {
+    if (!horarioDisponivel_(agenda, data, hora, duracao, cfg, perfil === 'admin', Date.now(), r.obj[AG.INTERVALO])) {
       return { success:false, error:'Horário não disponível' };
     }
 
@@ -2145,7 +2151,7 @@ function actionDashboard_(perfil) {
     permissoes: { editarConfig: perfil==='admin', verMetricas: perfil!=='barbeiro', editarServicos: perfil==='admin' },
     clientes: clientes, // front (MUDANÇA 1): if (d.clientes) setAdminAuth(true)
     kpis: { agendamentosHoje:doDia.length, confirmados:doDia.filter(function(a){return a[AG.STATUS]===STATUS.CONFIRMADO;}).length, faturadoHoje:faturadoHoje, totalClientes:clientes.length },
-    agenda: doDia.map(function(a){ return { id:a[AG.ID], clienteId:a[AG.CLI_ID]||null, horario:a[AG.HORA], nome:a[AG.NOME], servico:a[AG.SERV], status:a[AG.STATUS], preco:Number(a[AG.PRECO])||0, sinalStatus:a[AG.SINAL]||'', obs:a[AG.OBS]||'' }; }),
+    agenda: doDia.map(function(a){ return { id:a[AG.ID], clienteId:a[AG.CLI_ID]||null, horario:a[AG.HORA], nome:a[AG.NOME], servico:a[AG.SERV], status:a[AG.STATUS], duracao:Number(a[AG.DUR])||45, intervalo:Number(a[AG.INTERVALO])||0, preco:Number(a[AG.PRECO])||0, sinalStatus:a[AG.SINAL]||'', obs:a[AG.OBS]||'' }; }),
   };
 }
 
@@ -2453,16 +2459,18 @@ function actionSalvarConfig_(b) {
 
   var ids = new Set((cfg.barbeiros || []).map(function(p){ return String(p.id); }));
   var ajustesValidos = (cfg.servicos || []).every(function(s){
+    if (s.intervalo != null && (!Number.isInteger(s.intervalo) || s.intervalo < 0 || s.intervalo > 1440)) return false;
     if (s.porProfissional == null) return true;
     if (typeof s.porProfissional !== 'object' || Array.isArray(s.porProfissional)) return false;
     return Object.keys(s.porProfissional).every(function(id){
       var ajuste = s.porProfissional[id];
-      return ids.has(id) && ajuste && (ajuste.preco != null || ajuste.duracao != null) &&
+      return ids.has(id) && ajuste && (ajuste.preco != null || ajuste.duracao != null || ajuste.intervalo != null) &&
         (ajuste.preco == null || (Number.isFinite(ajuste.preco) && ajuste.preco >= 0)) &&
-        (ajuste.duracao == null || (Number.isInteger(ajuste.duracao) && ajuste.duracao > 0 && ajuste.duracao <= 1440));
+        (ajuste.duracao == null || (Number.isInteger(ajuste.duracao) && ajuste.duracao > 0 && ajuste.duracao <= 1440)) &&
+        (ajuste.intervalo == null || (Number.isInteger(ajuste.intervalo) && ajuste.intervalo >= 0 && ajuste.intervalo <= 1440));
     });
   });
-  if (!ajustesValidos) return { success:false, error:'Confira os preços e as durações por profissional.' };
+  if (!ajustesValidos) return { success:false, error:'Confira os preços, as durações e os intervalos dos serviços.' };
 
   // Shape RICO do nosso admin: { barbearia, servicos, horarios, operacao }
   saveConfig_(cfg);

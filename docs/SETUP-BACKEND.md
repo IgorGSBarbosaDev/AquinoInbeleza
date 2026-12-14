@@ -96,8 +96,27 @@ gravação informam o erro. No reagendamento, valem os valores gravados na reser
 
 O cadastro interno em etapas utiliza os contratos atuais de `slotsAdmin` e
 `agendamento` para cliente, serviço, profissional, data e horário. A integração
-de recursos e intervalos permanece pendente das issues #9 e #10; este fluxo não
-envia campos para esses conceitos antes que os contratos correspondentes estejam definidos.
+de recursos permanece pendente da issue #9. Os intervalos são calculados no servidor.
+
+## Intervalo operacional entre atendimentos
+
+Em Configurações → Serviços & Preços, informe o intervalo após o serviço em
+minutos. O intervalo individual do profissional prevalece sobre o padrão do
+serviço; vazio herda o padrão e zero desativa a folga. Em uma reserva com vários
+serviços, usa-se o maior intervalo, uma única vez ao final. A duração comercial
+continua separada, inclusive no portal, nas mensagens e no Google Agenda.
+
+A consulta de horários, a gravação e a remarcação reservam atendimento e folga
+no mesmo profissional, dentro do expediente, e verificam também bloqueios e
+eventos externos. Reservas sem profissional identificável bloqueiam a equipe.
+A folga é gravada com a reserva e permanece igual após mudanças na configuração;
+reservas anteriores à coluna usam zero. Cancelamento e falta liberam a ocupação.
+A agenda administrativa indica a folga junto ao atendimento.
+
+A primeira nova reserva verifica a coluna S inteira antes de criar o cabeçalho
+`IntervaloMin`; se houver dados incompatíveis, recusa a gravação. Confira a
+planilha e faça backup antes da atualização do Apps Script. Não execute
+`setupSheets` em dados existentes como forma de migração.
 
 A versão do site e a do Apps Script precisam oferecer o mesmo contrato. A
 primeira gravação adiciona o cabeçalho `BarbeiroID` na coluna R, se livre, e

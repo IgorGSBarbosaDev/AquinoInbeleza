@@ -63,15 +63,15 @@ test("coluna R preserva presença em Q e reagendamento usa o preço e a duraçã
   const f = agenda();
   const { AG, STATUS } = f.ctx;
   const linhas = f.rows("Agendamentos");
-  linhas[0].pop();
+  linhas[0].splice(17);
   const antiga = ["ANTIGA", "Pessoa Fictícia", "Pessoa F.", telefone, "CLI-090", "Corte", 45, f.data, "11:00", 41,
     STATUS.CONFIRMADO, "", "", "Ana Fictícia", "", "", '[{"para":"confirmado"}]'];
   linhas.push(antiga.slice());
   const consulta = f.slots(1);
   const primeira = f.agendar(1, "09:00", { cotacao:consulta.cotacao });
   assert.equal(primeira.success, true);
-  assert.deepEqual(linhas[0].slice(AG.PRESENCA_HIST), ["HistoricoPresenca", "BarbeiroID"]);
-  assert.deepEqual(linhas.at(-1).slice(AG.PRESENCA_HIST), ["", 1]);
+  assert.deepEqual(linhas[0].slice(AG.PRESENCA_HIST), ["HistoricoPresenca", "BarbeiroID", "IntervaloMin"]);
+  assert.deepEqual(linhas.at(-1).slice(AG.PRESENCA_HIST), ["", 1, 0]);
   assert.deepEqual(linhas.at(-2), antiga);
   f.config.servicos[0].porProfissional[1] = { preco:85, duracao:30 };
   assert.equal(f.post("salvarConfig", { config:f.config }).success, true);
@@ -115,7 +115,7 @@ test("recusa coluna ocupada e configuração inválida sem alterar as reservas",
   const f = agenda();
   const { BARBEIRO_ID } = f.ctx.AG;
   const linhas = f.rows("Agendamentos");
-  linhas[0].pop();
+  linhas[0].splice(17);
   linhas[1][BARBEIRO_ID] = "Conteúdo anterior";
   const antes = structuredClone(linhas);
   assert.match(f.agendar(1, "09:00").error, /coluna/);
@@ -123,4 +123,77 @@ test("recusa coluna ocupada e configuração inválida sem alterar as reservas",
   f.config.servicos[0].porProfissional[1] = { duracao:0 };
   assert.equal(f.post("salvarConfig", { config:f.config }).success, false);
   assert.deepEqual(linhas, antes);
+});
+
+
+test("intervalo é ocupado por profissional, preservado na remarcação e liberado no cancelamento", () => {
+  const f = agenda();
+  f.config.servicos[0].intervalo = 15;
+  f.config.servicos[0].porProfissional[1].intervalo = 30;
+  assert.equal(f.post("salvarConfig", { config:f.config }).success, true);
+  const consulta = f.slots(1);
+  assert.equal(consulta.cotacao.intervalo, 30);
+  assert.equal(f.slots(2).cotacao.intervalo, 15);
+  const reserva = f.agendar(1, "09:00", { cotacao:consulta.cotacao });
+  assert.equal(reserva.success, true);
+  assert.equal(f.rows("Agendamentos").at(-1)[f.ctx.AG.INTERVALO], 30);
+  assert.equal(f.slots(1).slots.includes("10:30"), false);
+  assert.equal(f.slots(1).slots.includes("10:45"), true);
+  assert.equal(f.slots(2).slots.includes("09:00"), true);
+  assert.equal(f.agendar(1, "10:30").success, false);
+  f.config.servicos[0].porProfissional[1].intervalo = 0;
+  assert.equal(f.post("salvarConfig", { config:f.config }).success, true);
+  const parametros = { agendamentoId:reserva.id, tel:telefone };
+  assert.equal(f.get("slots", { data:f.data, ...parametros }).cotacao.intervalo, 30);
+  assert.equal(f.post("reagendar", { ...parametros, novoHorario:{ hora:"09:15" } }).success, true);
+  assert.equal(f.rows("Agendamentos").at(-1)[f.ctx.AG.INTERVALO], 30);
+  assert.equal(f.post("cancelar", { ...parametros, ...admin }).success, true);
+  assert.equal(f.slots(1).slots.includes("09:15"), true);
+});
+
+test("intervalo da nova reserva impede conflito anterior e usa o maior entre serviços", () => {
+  const f = agenda();
+  f.config.servicos[0].intervalo = 15;
+  f.config.servicos[1].intervalo = 30;
+  assert.equal(f.post("salvarConfig", { config:f.config }).success, true);
+  assert.equal(f.slots(2, [servico, {id:2}]).cotacao.intervalo, 30);
+  assert.equal(f.agendar(2, "10:00").success, true);
+  assert.equal(f.slots(2).slots.includes("09:00"), true);
+  assert.equal(f.slots(2).slots.includes("09:15"), false);
+  assert.equal(f.agendar(2, "09:15").success, false);
+  f.config.servicos[0].intervalo = -1;
+  assert.equal(f.post("salvarConfig", { config:f.config }).success, false);
+});
+
+test("coluna de intervalo ocupada e cotação de intervalo desatualizada não gravam", () => {
+  const f = agenda();
+  const linhas = f.rows("Agendamentos");
+  linhas[0].pop();
+  linhas[1][f.ctx.AG.INTERVALO] = "dado existente";
+  const antes = structuredClone(linhas);
+  assert.match(f.agendar(1, "09:00").error, /coluna/);
+  assert.deepEqual(linhas, antes);
+  linhas[1][f.ctx.AG.INTERVALO] = "";
+  const cotacao = f.slots(1).cotacao;
+  f.config.servicos[0].intervalo = 15;
+  assert.equal(f.post("salvarConfig", {config:f.config}).success, true);
+  assert.equal(f.agendar(1, "09:00", {cotacao}).success, false);
+});
+
+test("portal, painel e remarcação liberam 10h15 quando o atendimento acaba às 10h", () => {
+  const f = agenda();
+  f.config.servicos[0].intervalo = 15;
+  assert.equal(f.post("salvarConfig", { config:f.config }).success, true);
+  const anterior = f.agendar(2, "09:15");
+  const posterior = f.agendar(2, "14:00");
+  assert.equal(anterior.duracao, 45);
+  assert.equal(posterior.success, true);
+  const params = { data:f.data, agendamentoId:posterior.id, tel:telefone };
+  for (const consulta of [f.slots(2), f.painel(2), f.get("slots", params), f.post("slotsAdmin", params)]) {
+    assert.equal(consulta.slots.find(hora => hora >= "10:00"), "10:15");
+  }
+  assert.equal(f.post("reagendar", { ...params, novoHorario:{ hora:"10:00" } }).success, false);
+  assert.equal(f.post("reagendar", { ...params, novoHorario:{ hora:"10:15" } }).success, true);
+  assert.equal(f.post("cancelar", { agendamentoId:anterior.id, ...admin }).success, true);
+  assert.equal(f.slots(2).slots.includes("09:15"), true);
 });

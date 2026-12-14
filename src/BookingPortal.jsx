@@ -1484,7 +1484,7 @@ function Portal() {
         para: (paraQuem >= 0 && dependentes[paraQuem]) ? dependentes[paraQuem].nome : "", // p/ quem é o corte
         data: isoDate(dataSel), horario: horaSel,
         servicos: JSON.parse(selecaoServicos), barbeiroId, observacao: obs.trim(),
-        cotacao: cotacao && { preco:cotacao.preco, duracao:cotacao.duracao },
+        cotacao: cotacao && { preco:cotacao.preco, duracao:cotacao.duracao, intervalo:cotacao.intervalo },
       });
       if (r && r._demo) { setResultado({ demo:true }); setStep(6); }
       else if (r && r.requiresSinal) { setResultado(r); salvarSessao(ddi, paisIso, tel); setStep(5); }
