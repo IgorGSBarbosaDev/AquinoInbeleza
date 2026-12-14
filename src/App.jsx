@@ -157,8 +157,8 @@ const api = {
   calendarioSalvar: (key, calendarId) => api._post({ action: "calendarioSalvar", key, calendarId }),
   // extensões de contrato (degradam p/ modo demo sem backend):
   reagendar:     (agendamentoId, novoHorario) => api._post({ action: "reagendar", agendamentoId, novoHorario, origem: "admin", key: adminKeyStore.get() }),
-  enviarLembrete:(tel, clienteId) => api._post({ action: "enviarLembrete", tel, clienteId }),
-  enviarSinal:   (tel, clienteId, valor) => api._post({ action: "enviarSinal", tel, clienteId, valor }),
+  enviarLembrete:(tel, clienteId) => api._post({ action: "enviarLembrete", tel, clienteId, key: adminKeyStore.get() }),
+  enviarSinal:   (tel, clienteId, valor) => api._post({ action: "enviarSinal", tel, clienteId, valor, key: adminKeyStore.get() }),
   // F.5: campanha em lote — o painel envia as mensagens já renderizadas [{tel, texto}]
   campanha:      (key, mensagens) => api._post({ action: "campanha", key, mensagens }),
   // ping: usado pelo botão "Testar conexão GAS" no Sistema
