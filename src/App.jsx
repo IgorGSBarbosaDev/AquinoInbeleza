@@ -6,6 +6,7 @@ import "./crm-page.css";
 import "./system-page.css";
 import "./business-pages.css";
 import FlyerPage from "./FlyerPage.jsx";
+import ClientMergeReview from "./ClientMergeReview.jsx";
 import {
   Card as ShadcnCard,
   CardAction as ShadcnCardAction,
@@ -632,6 +633,7 @@ const makeMemStore = (initial) => {
 };
 const liveDataStore = makeMemStore(null);  // null → modo demonstração (usa MOCK_DB). Não persiste (privacidade).
 const adminKeyStore  = makeStore("adminKey", "");  // a chave fica só no dispositivo do dono
+const requestClientReview = (action, body, signal) => api._post({ ...body, action, key: adminKeyStore.get() }, signal);
 const DB = new Proxy({}, { get: (_t, k) => (liveDataStore.get() || MOCK_DB)[k] });
 
 // Converte a resposta de action=dashboard para o formato interno (igual ao MOCK_DB).
@@ -2192,11 +2194,14 @@ const AgendaPage = ({ agendaState, setAgendaState, onNew, focusSlot, navigate })
 
 const ClientesPage = ({ initialFilter = "todos" }) => {
   const toast = useToast();
+  const live = useLive();
+  const canReview = ENV.hasBackend && live.mode === "real" && live.perfil === "admin";
   const [filter, setFilter] = useState(initialFilter);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(null);
   const [cliTab, setCliTab] = useState("ficha");
   const [importOpen, setImportOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [importText, setImportText] = useState("");
   const [importEnviando, setImportEnviando] = useState(false);
   const [importError, setImportError] = useState("");
@@ -2254,6 +2259,11 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
     setClientFeedback(null);
     setCliTab("ficha");
     setSelected(client.id);
+  };
+  const refreshAfterMerge = async () => {
+    const result = await api.dashboard(adminKeyStore.get());
+    if (!result?.success || !result.autenticado) throw new Error("Falha ao atualizar clientes");
+    liveDataStore.set(adaptDashboard(result));
   };
   const closeDetails = () => {
     setSelected(null);
@@ -2455,9 +2465,12 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
           <h1>Clientes</h1>
           <p>Encontre cadastros, acompanhe o relacionamento e confira o próximo horário.</p>
         </div>
-        <button className="aq-btn aq-primary" type="button" onClick={() => { setImportError(""); setImportStatus(""); setImportOpen(true); }}>
-          <Ico n="plus" size={17}/> Importar CSV colado
-        </button>
+        <div className="aq-clients-head-actions">
+          {canReview && <button className="aq-btn" type="button" onClick={() => setMergeOpen(true)}>Revisar duplicatas</button>}
+          <button className="aq-btn aq-primary" type="button" onClick={() => { setImportError(""); setImportStatus(""); setImportOpen(true); }}>
+            <Ico n="plus" size={17}/> Importar CSV colado
+          </button>
+        </div>
       </header>
 
         <ShadcnCard size="sm" className="aq-clients-summary-card" role="region" aria-label="Resumo da base de clientes">
@@ -2555,7 +2568,8 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
         <div className="aq-dialog-body aq-clients-dialog-body">
           <div className="aq-clients-detail-tabs" role="group" aria-label="Detalhes do cliente">
             <button type="button" className="aq-btn" aria-pressed={cliTab === "ficha"} data-initial-focus onClick={() => setCliTab("ficha")}>Ficha</button>
-            <button type="button" className="aq-btn" aria-pressed={cliTab === "historico"} onClick={() => setCliTab("historico")}>Histórico ({Array.isArray(sel.historico) ? sel.historico.length : 0})</button>
+            <button type="button" className="aq-btn" aria-pressed={cliTab === "historico"} onClick={() => setCliTab("historico")}>Histórico{canReview ? "" : ` (${sel.historico?.length || 0})`}</button>
+            {canReview && <button type="button" className="aq-btn" aria-pressed={cliTab === "comandas"} onClick={() => setCliTab("comandas")}>Comandas</button>}
           </div>
           {clientFeedback && <p className={`aq-clients-feedback aq-clients-feedback-${clientFeedback.tone}`} role={clientFeedback.tone === "error" ? "alert" : "status"} aria-live="polite">{clientFeedback.text}</p>}
           {cliTab === "ficha" ? <div className="aq-clients-detail-content">
@@ -2596,20 +2610,15 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
               <button className="aq-btn" type="button" disabled={!!clientAction} onClick={handleBlock}>{clientAction === "block" ? "Atualizando bloqueio…" : sel.bloqueado ? "Desbloquear cliente" : "Bloquear cliente"}</button>
               <button className="aq-btn aq-danger" type="button" disabled={!!clientAction} onClick={handleDelete}>{clientAction === "delete" ? "Excluindo…" : "Excluir cliente"}</button>
             </section>
-          </div> : <section className="aq-clients-history" aria-labelledby="aq-clients-history-title">
-            <header className="aq-clients-history-head"><div><h3 id="aq-clients-history-title">Histórico de visitas</h3><p>{Array.isArray(sel.historico) ? sel.historico.length : 0} registros recentes</p></div>
-              <button className="aq-btn" type="button" disabled={!Array.isArray(sel.historico) || sel.historico.length === 0} onClick={() => {
-                const history = Array.isArray(sel.historico) ? sel.historico : [];
-                exportCSV(`historico_${String(sel.nome || "cliente").toLowerCase().replace(/\s+/g, "_")}.csv`, ["Data", "Serviço", "Valor (R$)"], history.map(item => [item.d, item.s, item.v]));
-                toast(`Histórico de ${sel.nome} exportado.`, A.green, "check");
-              }}>Exportar CSV</button>
-            </header>
-            {Array.isArray(sel.historico) && sel.historico.length > 0
-              ? <ul className="aq-clients-history-list">{sel.historico.map((item, index) => <li key={`${item.d}-${item.s}-${index}`}><span><strong>{item.s || "Visita"}</strong><small>{item.d || "Data não informada"}</small></span><strong className="aq-clients-money">{money(item.v)}</strong></li>)}</ul>
-              : <p className="aq-clients-history-empty">Ainda não há visitas registradas no histórico deste cliente.</p>}
-          </section>}
+          </div> : cliTab === "comandas" ? <ClientOrders key={sel.id} clientId={sel.id}/> :
+            <ClientHistory key={sel.id} client={sel} fullHistory={canReview}/>}
         </div>
       </AdminDialog>}
+
+      {canReview && mergeOpen && <ClientMergeReview
+        Dialog={AdminDialog} clientes={DB.clientes} request={requestClientReview}
+        onClose={() => setMergeOpen(false)} refresh={refreshAfterMerge}
+        onOpenClient={id => { setMergeOpen(false); openClient({ id }); }}/>}
 
       {importOpen && <AdminDialog title="Importar clientes (CSV)" variant="aq-clients-import-dialog" onClose={() => setImportOpen(false)} busy={importEnviando}>
         <form className="aq-dialog-body aq-clients-import-body" onSubmit={event => { event.preventDefault(); void handleImportar(); }}>
@@ -2627,6 +2636,60 @@ const ClientesPage = ({ initialFilter = "todos" }) => {
       </AdminDialog>}
     </div>
   );
+};
+
+function useClientDetails(action, clientId) {
+  const [result, setResult] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    if (!clientId) return;
+    requestClientReview(action, { clienteId:clientId }, controller.signal)
+      .then(response => { if (!controller.signal.aborted) setResult(response); })
+      .catch(() => { if (!controller.signal.aborted) setResult({ success:false }); });
+    return () => controller.abort();
+  }, [action, clientId, attempt]);
+  const retry = () => { setResult(null); setAttempt(n => n + 1); };
+  return { result, retry };
+}
+
+const ClientOrders = ({ clientId }) => {
+  const { result, retry } = useClientDetails("clienteComandas", clientId);
+  return <section className="aq-clients-history" aria-label="Comandas do cliente">
+    {!result ? <p role="status">Consultando comandas…</p> : !result.success ? <div>
+      <p role="alert">Não foi possível consultar as comandas do cliente.</p>
+      <button className="aq-btn" type="button" onClick={retry}>Tentar novamente</button>
+    </div> : result.comandas.length === 0 ? <p className="aq-clients-history-empty">Nenhuma comanda vinculada a este cadastro.</p> :
+      <ul className="aq-clients-history-list">{result.comandas.map(order => <li key={order.id}>
+        <span><strong>Comanda {order.id}</strong><small>Caixa {order.caixaId} · {order.status}</small></span>
+        <strong className="aq-clients-money">{moneyBRL.format(order.total)}</strong>
+      </li>)}</ul>}
+  </section>;
+};
+
+const ClientHistory = ({ client, fullHistory }) => {
+  const toast = useToast();
+  const { result, retry } = useClientDetails("clienteHistorico", fullHistory ? client.id : null);
+  const history = result?.success
+    ? result.historico.map(h => ({ d:h.data?.split("-").reverse().join("/"), s:h.servico, v:h.preco }))
+    : client.historico || [];
+  return <section className="aq-clients-history" aria-labelledby="aq-clients-history-title">
+    <header className="aq-clients-history-head">
+      <div><h3 id="aq-clients-history-title">Histórico de visitas</h3><p>{history.length} registros{result?.success ? "" : " recentes"}</p></div>
+      <button className="aq-btn" type="button" disabled={!history.length || (fullHistory && !result)} onClick={() => {
+        exportCSV(`historico_${String(client.nome || "cliente").toLowerCase().replace(/\s+/g, "_")}.csv`, ["Data", "Serviço", "Valor (R$)"], history.map(item => [item.d, item.s, item.v]));
+        toast(`Histórico de ${client.nome} exportado.`, A.green, "check");
+      }}>Exportar CSV</button>
+    </header>
+    {fullHistory && !result && <p role="status">Consultando histórico completo…</p>}
+    {fullHistory && result && !result.success && <div>
+      <p role="alert">Não foi possível consultar o histórico completo.</p>
+      <button className="aq-btn" type="button" onClick={retry}>Tentar novamente</button>
+    </div>}
+    {history.length > 0
+      ? <ul className="aq-clients-history-list">{history.map((item, index) => <li key={index}><span><strong>{item.s || "Visita"}</strong><small>{item.d || "Data não informada"}</small></span><strong className="aq-clients-money">{moneyBRL.format(item.v)}</strong></li>)}</ul>
+      : (!fullHistory || result?.success) && <p className="aq-clients-history-empty">Ainda não há visitas registradas no histórico deste cliente.</p>}
+  </section>;
 };
 
 // ─── CRM PAGE ─────────────────────────────────────────────────────────────
