@@ -109,8 +109,8 @@ const api = {
   // cancelar mesmo dentro da janela de 12h (a regra continua valendo para o cliente).
   cancelar: (agendamentoId, tel) => api._post({ action: "cancelar", agendamentoId, tel, origem: "admin", key: adminKeyStore.get() }),
   // A4: registro manual de presença/falta pelo painel (admin) — permite marcar no-show
-  marcarPresenca: (key, agendamentoId) => api._post({ action: "marcarPresenca", key, agendamentoId }),
-  marcarFalta:    (key, agendamentoId) => api._post({ action: "marcarFalta", key, agendamentoId }),
+  concluirAtendimento: (key, agendamentoId, motivo) => api._post({ action: "concluirAtendimento", key, agendamentoId, motivo }),
+  marcarFalta: (key, agendamentoId, motivo) => api._post({ action: "marcarFalta", key, agendamentoId, motivo }),
   // salvarConfig: payload EXATO aceito pelo GAS (Script Properties)
   salvarConfig: (key, config) => api._post({ action: "salvarConfig", key, config }),
   // P1-1: lê a config rica do backend (fonte da verdade do portal) p/ o painel abrir sincronizado
@@ -131,13 +131,13 @@ const api = {
   caixaSangria: (key, valor, motivo) => api._post({ action: "caixaSangria", key, valor, motivo }),
   comandaCriar: (key, telefone, nome) => api._post({ action: "comandaCriar", key, telefone, nome }),
   comandaAtualizar: (key, id, itens, desconto) => api._post({ action: "comandaAtualizar", key, id, itens, desconto }),
-  comandaFechar: (key, id, formaPagamento, cupom, gorjeta, fiado) => api._post({ action: "comandaFechar", key, id, formaPagamento, cupom, gorjeta, fiado }),
+  comandaFechar: (key, id, formaPagamento, cupom, gorjeta, fiado, marco) => api._post({ action: "comandaFechar", key, id, formaPagamento, cupom, gorjeta, fiado, ...marco }),
   fiadoListar: (key) => api._post({ action: "fiadoListar", key }),
   fiadoQuitar: (key, comandaId, formaPagamento) => api._post({ action: "fiadoQuitar", key, comandaId, formaPagamento }),
   comandaListar: (key) => api._post({ action: "comandaListar", key }),
   cupomListar:  (key) => api._post({ action: "cupomListar", key }),
   cupomSalvar:  (key, cupom) => api._post({ action: "cupomSalvar", key, ...cupom }),
-  cupomValidar: (key, codigo, total) => api._post({ action: "cupomValidar", key, codigo, total }),
+  cupomValidar: (key, codigo, total, comandaId) => api._post({ action: "cupomValidar", key, codigo, total, comandaId }),
   // v7: comissão (relatório) + resgate de pontos
   comissao: (key, mes) => api._post({ action: "comissao", key, mes }),
   metasPainel: (key, mes) => api._post({ action: "metasPainel", key, mes }),
@@ -654,6 +654,7 @@ const adaptDashboard = (r) => {
     historico: Array.isArray(c.historico) ? c.historico.map(h=>({ d: String(h.data||"").split("-").reverse().join("/"), s: h.servico, v: Number(h.preco)||0 })) : [],  // F.4: histórico real
     bloqueado: !!c.bloqueado,               // F.3: cliente bloqueado (blacklist)
     pontos: Number(c.pontos) || 0,          // v7: saldo de pontos de fidelidade
+    marcosFidelidade: c.marcosFidelidade || null,
     fidelidade: c.fidelidade || null,       // nível por frequência (janela móvel) — p/ o badge na lista
   }));
   const agenda = (r.agenda || []).map(a => ({
@@ -2064,24 +2065,28 @@ const AgendaPage = ({ agendaState, setAgendaState, onNew, focusSlot, navigate })
       else toast((r&&r.error)||"Não foi possível estornar", A.amber, "warning");
     } catch(e){ toast("Falha de rede ao estornar", A.red, "warning"); }
   };
-  // A4: registrar PRESENÇA / FALTA do cliente (resolve o gap operacional nº 1 — antes o
-  // dono não tinha como marcar um no-show, e o verificarFeedback faturava todo confirmado).
-  const handlePresenca = async (s) => {
-    if (!ENV.hasBackend) { setAgendaState(prev=>prev.map(x=>x.id===s.id?{...x,status:"presenca_confirmada"}:x)); toast(`${s.nome} — presença confirmada (demo)`, A.green, "check"); return; }
+  const registrarComparecimento = async (s, falta) => {
+    const status = falta ? "faltou" : "realizado";
+    const mensagem = falta ? "Falta registrada" : "Atendimento concluído";
+    if (!ENV.hasBackend) {
+      setAgendaState(prev => prev.map(x => x.id === s.id ? { ...x, status } : x));
+      toast(mensagem + " (demo)", A.green, "check");
+      return;
+    }
+    if (falta && !window.confirm(`Registrar falta de ${s.nome} às ${s.hora}?`)) return;
     try {
-      const r = await api.marcarPresenca(adminKeyStore.get(), s.id);
-      if (r && r.success) { setAgendaState(prev=>prev.map(x=>x.id===s.id?{...x,status:"presenca_confirmada"}:x)); toast(`${s.nome} — presença confirmada ✓`, A.green, "check"); }
-      else toast((r&&r.error)||"Não foi possível registrar presença", A.amber, "warning");
-    } catch(e){ toast("Falha de rede ao registrar presença", A.red, "warning"); }
-  };
-  const handleFalta = async (s) => {
-    if (!ENV.hasBackend) { setAgendaState(prev=>prev.map(x=>x.id===s.id?{...x,status:"faltou"}:x)); toast(`${s.nome} — marcado como falta (demo)`, A.amber, "warning"); return; }
-    if (typeof window!=="undefined" && !window.confirm(`Marcar FALTA de ${s.nome} às ${s.hora}? Não conta como atendido.`)) return;
-    try {
-      const r = await api.marcarFalta(adminKeyStore.get(), s.id);
-      if (r && r.success) { setAgendaState(prev=>prev.map(x=>x.id===s.id?{...x,status:"faltou"}:x)); toast(`${s.nome} — falta registrada`, A.amber, "warning"); }
-      else toast((r&&r.error)||"Não foi possível registrar a falta", A.amber, "warning");
-    } catch(e){ toast("Falha de rede ao registrar falta", A.red, "warning"); }
+      const action = falta ? api.marcarFalta : api.concluirAtendimento;
+      const r = await action(adminKeyStore.get(), s.id);
+      if (!r?.success) {
+        toast(r?.error || "Não foi possível registrar o comparecimento", A.amber, "warning");
+        return;
+      }
+      aplicarComparecimento(r, s.id);
+      setAgendaState(prev => prev.map(x => x.id === s.id ? { ...x, status:r.status } : x));
+      toast(mensagem, A.green, "check");
+    } catch {
+      toast("Falha de rede ao registrar o comparecimento", A.red, "warning");
+    }
   };
 
   const perform = async (handler, slot) => {
@@ -2095,7 +2100,7 @@ const AgendaPage = ({ agendaState, setAgendaState, onNew, focusSlot, navigate })
     }
   };
 
-  const canMarkAttendance = slot => !["realizado", "presenca_confirmada", "faltou", "intervalo", "vago", "cancelado"].includes(slot.status);
+  const canMarkAttendance = slot => ["confirmado", "presenca_confirmada", "risco"].includes(slot.status);
   const showActions = slot => slot.nome !== "—" && slot.status !== "cancelado";
   const week = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
   const weekSlots = day === todayIndex ? agendaState : mode === "demo" ? agendaState.slice(0, day + 2) : [];
@@ -2129,7 +2134,7 @@ const AgendaPage = ({ agendaState, setAgendaState, onNew, focusSlot, navigate })
                   </div>
                   {showActions(slot) && <div className="aq-slot-actions">
                     {canMarkAttendance(slot) && <button className="aq-btn" type="button" disabled={pending !== null}
-                      aria-label={`Registrar presença de ${slot.nome}`} onClick={() => perform(handlePresenca, slot)}><Ico n="check" size={17}/>Presença</button>}
+                      aria-label={`Concluir atendimento de ${slot.nome}`} onClick={() => perform(s => registrarComparecimento(s, false), slot)}><Ico n="check" size={17}/>Concluir</button>}
                     <button className="aq-icon-btn" type="button" aria-label={`Ações de ${slot.nome}`} aria-haspopup="dialog" disabled={pending !== null}
                       onClick={() => setSelectedSlot(slot.id)}><Ico n="more" size={21}/></button>
                   </div>}
@@ -2168,7 +2173,7 @@ const AgendaPage = ({ agendaState, setAgendaState, onNew, focusSlot, navigate })
       </div>
       {viewingSlot && <AdminDialog title={viewingSlot.nome} variant="aq-actions-dialog" onClose={() => setSelectedSlot(null)}>
         <div className="aq-dialog-body">
-          <p className="aq-form-note">{viewingSlot.hora} · {viewingSlot.servico}</p>
+          <p className="aq-form-note">{viewingSlot.hora} · {viewingSlot.servico} · ID {viewingSlot.id}</p>
           <div className="aq-action-list">
             <button className="aq-btn" type="button" onClick={() => perform(handleReagendar, viewingSlot)}>Reagendar</button>
             {viewingSlot.status === "risco" && <button className="aq-btn" type="button" disabled={sinaisAtivos[viewingSlot.id]}
@@ -2176,7 +2181,7 @@ const AgendaPage = ({ agendaState, setAgendaState, onNew, focusSlot, navigate })
               {sinaisAtivos[viewingSlot.id] ? "Sinal enviado" : "Solicitar sinal"}
             </button>}
             {viewingSlot.sinalStatus === "pago" && <button className="aq-btn" type="button" onClick={() => perform(handleEstornar, viewingSlot)}>Estornar sinal</button>}
-            {canMarkAttendance(viewingSlot) && <button className="aq-btn" type="button" onClick={() => perform(handleFalta, viewingSlot)}>Registrar falta</button>}
+            {canMarkAttendance(viewingSlot) && <button className="aq-btn" type="button" onClick={() => perform(s => registrarComparecimento(s, true), viewingSlot)}>Registrar falta</button>}
             <button className="aq-btn aq-danger" type="button" onClick={() => perform(handleCancelar, viewingSlot)}>Cancelar atendimento</button>
           </div>
         </div>
@@ -3179,7 +3184,7 @@ const CaixaPage = () => {
   const difference = Math.round((cart - paid) * 100) / 100;
   const payStatus = order?.credit ? "Pagamento em aberto no fiado" : difference > 0
     ? `Falta ${moneyBRL.format(difference)}` : difference < 0 ? `Excedente de ${moneyBRL.format(-difference)}` : "Valor da comanda coberto";
-  const updateOrder = () => api.comandaAtualizar(key, order.id, order.items, cashAmount(order.discount));
+  const updateOrder = () => api.comandaAtualizar(key, order.id, order.items, order.cupomMarco && order.applied ? 0 : cashAmount(order.discount));
   const finishOrder = () => {
     if (!order.items.length) { setError("Adicione pelo menos um item."); return; }
     if (!order.credit && (Math.abs(difference) > 0.01 || Object.values(order.payments).some(value => Number(value) < 0))) {
@@ -3190,7 +3195,10 @@ const CaixaPage = () => {
     confirm(async () => {
       const updated = await updateOrder();
       if (updated?.success !== true) return updated;
-      return api.comandaFechar(key, order.id, order.credit ? "fiado" : payments, order.applied, cashAmount(order.tip), order.credit);
+      const marco = order.cupomMarco && order.applied ? { descontoMarco:cashAmount(order.discount), totalMarco:cart } : undefined;
+      const result = await api.comandaFechar(key, order.id, order.credit ? "fiado" : payments, order.applied, cashAmount(order.tip), order.credit, marco);
+      if (result?.success && result.marcosFidelidade) aplicarComparecimento(result);
+      return result;
     }, result => `${result.fiado ? "Comanda lançada no fiado" : "Comanda fechada"} · ${moneyBRL.format(result.total)}`, "Não foi possível fechar a comanda.");
   };
 
@@ -3356,8 +3364,8 @@ const CaixaPage = () => {
             <CashInput label="Código do cupom" value={order.code} onChange={event => patchOrder({ code:event.target.value })}/>
             <CashInput id="aq-cash-discount" label="Desconto (R$)" amount value={order.discount} onChange={event => { patchOrder({ discount:event.target.value, applied:"" }); setCouponFeedback(""); }}/>
             <button type="button" className="aq-btn" disabled={!order.code.trim() || !order.items.length}
-              onClick={() => mutate(() => api.cupomValidar(key, order.code.trim(), cashTotal(order.items, 0)), result => {
-                patchOrder({ discount:result.desconto, applied:result.codigo || order.code.trim().toUpperCase() });
+              onClick={() => mutate(() => api.cupomValidar(key, order.code.trim(), cashTotal(order.items, 0), order.id), result => {
+                patchOrder({ discount:result.desconto, cupomMarco:result.marco, applied:result.codigo || order.code.trim().toUpperCase() });
                 setCouponFeedback(`Cupom aplicado · ${moneyBRL.format(result.desconto)} de desconto`);
               }, "Cupom inválido.", { reload:false })}>Aplicar cupom</button>
           </div>
@@ -3376,7 +3384,78 @@ const CaixaPage = () => {
 };
 
 // ─── LOYALTY PAGE ─────────────────────────────────────────────────────────
-const LoyaltyPage = () => {
+const aplicarComparecimento = (result, id) => {
+  liveDataStore.set(current => current && ({
+    ...current,
+    agenda:current.agenda.map(slot => slot.id === id ? { ...slot, status:result.status } : slot),
+    clientes:current.clientes.map(cliente => cliente.id === result.clienteId
+      ? { ...cliente, marcosFidelidade:result.marcosFidelidade }
+      : cliente),
+  }));
+};
+
+const MarcosFidelidadeAdmin = ({ setAgenda }) => {
+  const { perfil } = useLive();
+  const live = useStore(liveDataStore);
+  const key = useStore(adminKeyStore);
+  const [clienteId, setClienteId] = useState("");
+  const [feedback, setFeedback] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const clientes = live?.clientes || [];
+  const progresso = clientes.find(cliente => String(cliente.id) === clienteId)?.marcosFidelidade;
+  const nomesStatus = { disponivel:"Disponível no Caixa", usada:"Usada", em_revisao:"Em revisão", indisponivel:"Cupom indisponível" };
+
+  const revisar = async event => {
+    event.preventDefault();
+    if (saving) return;
+    const dados = new FormData(event.currentTarget);
+    const id = String(dados.get("agendamento")).trim();
+    const motivo = String(dados.get("motivo")).trim();
+    if (!id || !motivo) {
+      setFeedback({ error:true, message:"Informe o ID e a evidência consultada." });
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const action = dados.get("resultado") === "realizado" ? api.concluirAtendimento : api.marcarFalta;
+      const result = await action(key, id, motivo);
+      if (!result?.success) {
+        setFeedback({ error:true, message:result?.error || "Não foi possível registrar a revisão." });
+        return;
+      }
+      aplicarComparecimento(result, id);
+      setAgenda(agenda => agenda.map(slot => slot.id === id ? { ...slot, status:result.status } : slot));
+      if (result.clienteId) setClienteId(String(result.clienteId));
+      setFeedback({ message:result.alterado ? "Revisão registrada." : "O atendimento já estava com esse resultado." });
+    } catch {
+      setFeedback({ error:true, message:"Falha de conexão. Confira o registro antes de tentar novamente." });
+    } finally { setSaving(false); }
+  };
+
+  if (!live) return <p className="aq-loyalty-empty">Conecte o backend para consultar e revisar atendimentos.</p>;
+  return <>
+    <label htmlFor="aq-marcos-cliente">Cliente</label>
+    <select id="aq-marcos-cliente" className="aq-loyalty-input" value={clienteId} onChange={event => setClienteId(event.target.value)}>
+      <option value="">Selecione um cliente</option>
+      {clientes.map(cliente => <option key={cliente.id} value={cliente.id}>{cliente.nome} · {cliente.id}</option>)}
+    </select>
+    {clienteId && (progresso ? <>
+      <p className="aq-loyalty-form-note">{progresso.visitasConcluidas} visitas concluídas · {progresso.proximoMarco ? `Próximo marco na ${progresso.proximoMarco}ª visita` : "Todos os marcos alcançados"}</p>
+      {progresso.recompensas.length > 0 && <ul className="aq-loyalty-benefits">{progresso.recompensas.map(r =>
+        <li key={r.marco}>{r.codigo} · {nomesStatus[r.status]}</li>)}</ul>}
+    </> : <p className="aq-loyalty-form-note">Progresso indisponível.</p>)}
+    {perfil === "admin" && <form onSubmit={revisar} className="aq-loyalty-edit-form">
+      <label>ID do agendamento<input name="agendamento" className="aq-loyalty-input" required /></label>
+      <label>Resultado da revisão<select name="resultado" className="aq-loyalty-input"><option value="realizado">Realizado</option><option value="faltou">Faltou</option></select></label>
+      <label className="aq-loyalty-wide-field">Motivo e evidência consultada<textarea name="motivo" className="aq-loyalty-textarea" rows={2} maxLength={300} required /></label>
+      <button className="aq-btn aq-loyalty-row-button" type="submit" disabled={saving}>{saving ? "Registrando…" : "Registrar revisão"}</button>
+      {feedback && <p className="aq-loyalty-sync" data-state={feedback.error ? "error" : "success"} role={feedback.error ? "alert" : "status"}>{feedback.message}</p>}
+    </form>}
+  </>;
+};
+
+const LoyaltyPage = ({ setAgenda }) => {
   const config = useStore(configStore) || DEFAULT_CONFIG;
   const [aba, setAba] = useState("niveis");
   const [editNivel, setEditNivel] = useState(null);
@@ -3394,6 +3473,7 @@ const LoyaltyPage = () => {
   const tabs = [
     { id:"niveis", label:"Níveis" },
     { id:"recompensas", label:"Recompensas" },
+    { id:"marcos", label:"Marcos por cliente" },
     { id:"sorteio", label:"Sorteio" },
     { id:"top", label:"Top clientes" },
   ];
@@ -3846,6 +3926,13 @@ const LoyaltyPage = () => {
                 <p className="aq-loyalty-form-note">Os marcos e descrições são cadastrados aqui. A exibição e o resgate dependem do fluxo conectado no portal e no backend.</p>
               </ShadcnCardContent>
             </ShadcnCard>
+        </section>
+
+        <section className="aq-loyalty-panel" id={idPrefix + "-panel-marcos"} role="tabpanel" aria-labelledby={idPrefix + "-tab-marcos"} tabIndex={0} hidden={aba !== "marcos"}>
+          <ShadcnCard className="aq-loyalty-content-card">
+            <ShadcnCardHeader><ShadcnCardTitle>Marcos por cliente</ShadcnCardTitle></ShadcnCardHeader>
+            <ShadcnCardContent className="aq-loyalty-section-content"><MarcosFidelidadeAdmin setAgenda={setAgenda}/></ShadcnCardContent>
+          </ShadcnCard>
         </section>
 
         <section className="aq-loyalty-panel" id={idPrefix + "-panel-sorteio"} role="tabpanel" aria-labelledby={idPrefix + "-tab-sorteio"} tabIndex={0} hidden={aba !== "sorteio"}>
@@ -6012,7 +6099,7 @@ function AppInner() {
       case "flyer":    return <FlyerPage configStore={configStore} fallbackConfig={DEFAULT_CONFIG} demo={live.mode === "demo"} navigate={navigate}/>;
       case "finance":  return <FinanceiroPage/>;
       case "caixa":    return <CaixaPage/>;
-      case "loyalty":   return <LoyaltyPage/>;
+      case "loyalty":   return <LoyaltyPage setAgenda={setAgenda}/>;
       case "waitlist": return <WaitlistPage/>;
       case "reports":  return <RelatoriosPage/>;
       case "config":   return <ConfigPage/>;

@@ -29,7 +29,7 @@ var HEADERS = {
   // Pontos (col N) é append-only: saldo de pontos de fidelidade (ERP v7).
   CLIENTES:     ['ClienteID','Telefone','Nome','NomeAbreviado','UltimoAgendamento','TotalAgendamentos','IntervaloDias','Nascimento','UltimoLembrete','Email','Dependentes','Foto','Bloqueado','Pontos'],
   // Para (col O) também é append-only: nome do dependente quando o atendimento é p/ um filho.
-  AGENDAMENTOS: ['ID','Nome','NomeAbreviado','Telefone','ClienteID','Servico','Duracao','Data','Horario','Preco','Status','CriadoEm','SinalStatus','Barbeiro','Para','Observacao'],
+  AGENDAMENTOS: ['ID','Nome','NomeAbreviado','Telefone','ClienteID','Servico','Duracao','Data','Horario','Preco','Status','CriadoEm','SinalStatus','Barbeiro','Para','Observacao','HistoricoPresenca'],
   FINANCEIRO:   ['Data','Tipo','Categoria','Descricao','Valor','Profissional','AgendamentoID','FormaPagamento','Status'],
   SERVICOS:     ['ID','Nome','Preco','Duracao','Ativo'],
   FEEDBACKS:    ['Timestamp','ClienteID','Telefone','AgendamentoID','Nota','Comentario'],
@@ -41,7 +41,7 @@ var HEADERS = {
   LOG:          ['Timestamp','Nivel','Evento','Detalhe'],
   // ERP (v6): caixa, comandas e cupons
   CAIXA:        ['ID','AbertoEm','FechadoEm','ValorAbertura','ValorFechamento','TotalVendas','Sangrias','Status','Operador'],
-  COMANDAS:     ['ID','CaixaID','ClienteID','Nome','Itens','Desconto','Total','FormaPagamento','Status','AbertaEm','FechadaEm'],
+  COMANDAS:     ['ID','CaixaID','ClienteID','Nome','Itens','Desconto','Total','FormaPagamento','Status','AbertaEm','FechadaEm','CupomMarco'],
   CUPONS:       ['Codigo','Tipo','Valor','Validade','UsoMax','UsoCount','Ativo','CriadoEm'],
   PONTOS:       ['Timestamp','ClienteID','Delta','Saldo','Motivo'],
   BLOQUEIOS:    ['ID','DataIni','DataFim','HoraIni','HoraFim','Tipo','Motivo','CriadoEm'],
@@ -49,7 +49,7 @@ var HEADERS = {
 
 // Índices de coluna (0-based) — espelham os mnemônicos do master
 var CLI = { ID:0, TEL:1, NOME:2, ABREV:3, ULTIMO_AG:4, TOTAL:5, INTERVALO:6, NASC:7, ULTIMO_LEM:8, EMAIL:9, DEP:10, FOTO:11, BLOQ:12, PONTOS:13 };
-var AG  = { ID:0, NOME:1, ABREV:2, TEL:3, CLI_ID:4, SERV:5, DUR:6, DATA:7, HORA:8, PRECO:9, STATUS:10, CRIADO:11, SINAL:12, BARBEIRO:13, PARA:14, OBS:15 };
+var AG  = { ID:0, NOME:1, ABREV:2, TEL:3, CLI_ID:4, SERV:5, DUR:6, DATA:7, HORA:8, PRECO:9, STATUS:10, CRIADO:11, SINAL:12, BARBEIRO:13, PARA:14, OBS:15, PRESENCA_HIST:16 };
 var MP_ = { ID:0, TS:1, TIPO:2, DESTINO:3, CONTEUDO:4, TENTATIVAS:5, ERRO:6, STATUS:7 };
 
 var STATUS = { CONFIRMADO:'confirmado', PRESENCA:'presenca_confirmada', CANCELADO:'cancelado', FALTOU:'faltou', REALIZADO:'realizado', AGUARDANDO:'aguardando_sinal' };
@@ -58,7 +58,7 @@ var FE = { ID:0, CLI_ID:1, TEL:2, NOME:3, SERV:4, DATA:5, HORA:6, FLEX:7, STATUS
 var FILA_STATUS = { AGUARDANDO:'aguardando', NOTIFICADO:'notificado', CONVERTIDO:'convertido', EXPIRADO:'expirado', RECUSOU:'recusou' };
 // ERP (v6) — índices de coluna
 var CX = { ID:0, ABERTO:1, FECHADO:2, V_ABRE:3, V_FECHA:4, TOTAL:5, SANGRIAS:6, STATUS:7, OPERADOR:8 };
-var CM = { ID:0, CAIXA:1, CLI_ID:2, NOME:3, ITENS:4, DESCONTO:5, TOTAL:6, PAGAMENTO:7, STATUS:8, ABERTA:9, FECHADA:10 };
+var CM = { ID:0, CAIXA:1, CLI_ID:2, NOME:3, ITENS:4, DESCONTO:5, TOTAL:6, PAGAMENTO:7, STATUS:8, ABERTA:9, FECHADA:10, CUPOM_MARCO:11 };
 var CP = { CODIGO:0, TIPO:1, VALOR:2, VALIDADE:3, USO_MAX:4, USO_COUNT:5, ATIVO:6, CRIADO:7 };
 var BL = { ID:0, DATA_INI:1, DATA_FIM:2, HORA_INI:3, HORA_FIM:4, TIPO:5, MOTIVO:6, CRIADO:7 };
 
@@ -471,6 +471,7 @@ function doPost(e) {
       case 'enviarLembrete':   return json_(actionEnviarLembrete_(body));
       case 'enviarSinal':      return json_(actionEnviarSinal_(body));
       // ADMIN / RBAC — exigem perfil autorizado (admin · recepcao · barbeiro)
+      case 'concluirAtendimento': return requireRole_(body, 'concluirAtendimento', function(){ return actionConcluirAtendimento_(body); });
       case 'marcarPresenca':   return requireRole_(body, 'marcarPresenca',  function(){ return actionMarcarPresenca_(body); });
       case 'marcarFalta':      return requireRole_(body, 'marcarFalta',     function(){ return actionMarcarFalta_(body); });
       case 'dashboard':
@@ -658,6 +659,7 @@ function actionVerificarCliente_(p) {
     score:cls.score, nivel:cls.nivel, nivelEmoji:cls.nivelEmoji,
     status:cls.statusLabel, statusLabel:cls.statusLabel, statusCor:cls.statusCor,
     cancelamentos:contarCancelamentos_(o[CLI.ID]), bloqueado:ehBloqueado_(o),
+    marcosFidelidade: progressoMarcos_(o[CLI.ID], dadosMarcos_(getAgendamentos_())),
     fidelidade: nivelFidelidadeDe_(tel), // nível por frequência (janela móvel) p/ o cliente ver no portal
   };
 }
@@ -777,10 +779,13 @@ function actionSlots_(p) {
 
 function actionMeusAgendamentos_(p) {
   var tel = telLimpo_(p.tel);
-  var ags = getAgendamentos_()
+  var todos = getAgendamentos_();
+  var ags = todos
     .filter(function(a){ return telLimpo_(a[AG.TEL]) === tel && (a[AG.STATUS] === STATUS.CONFIRMADO || a[AG.STATUS] === STATUS.PRESENCA || a[AG.STATUS] === STATUS.AGUARDANDO); })
     .map(function(a){ return { id:a[AG.ID], servico:a[AG.SERV], duracao:Number(a[AG.DUR])||0, data:a[AG.DATA], horario:a[AG.HORA], preco:Number(a[AG.PRECO])||0, dataBR:dataBR_(a[AG.DATA]), para:a[AG.PARA]||'', status:a[AG.STATUS], aguardandoSinal: a[AG.STATUS] === STATUS.AGUARDANDO }; }); // C4: inclui aguardando_sinal
-  return { agendamentos: ags };
+  var cliente = tel && findClienteByTel_(tel);
+  return { agendamentos:ags, clienteID:cliente ? cliente.obj[CLI.ID] : null,
+    marcosFidelidade:cliente ? progressoMarcos_(cliente.obj[CLI.ID], dadosMarcos_(todos)) : null };
 }
 // B6: o portal consulta este endpoint no passo do sinal p/ saber se o pagamento já confirmou.
 function actionStatusSinal_(p) {
@@ -918,6 +923,9 @@ function actionAgendamento_(b) {
 }
 
 function actionCancelar_(b) {
+  return comLockOperacao_(function() { return actionCancelarComLock_(b); });
+}
+function actionCancelarComLock_(b) {
   var id = b.agendamentoId;
   if (!id) return respostaErro_('dados_invalidos');
   var r = findRow_(SHEETS.AGENDAMENTOS, AG.ID, id);
@@ -950,6 +958,9 @@ function actionCancelar_(b) {
 }
 
 function actionConfirmarPresenca_(b) {
+  return comLockOperacao_(function() { return actionConfirmarPresencaComLock_(b); });
+}
+function actionConfirmarPresencaComLock_(b) {
   var tel = telLimpo_(b.tel || b.telefone);
   var futuros = getAgendamentos_().filter(function(a){ return telLimpo_(a[AG.TEL])===tel && a[AG.STATUS]===STATUS.CONFIRMADO; });
   if (!futuros.length) return { success:false, error:'Nenhum agendamento a confirmar' };
@@ -961,38 +972,106 @@ function actionConfirmarPresenca_(b) {
   return { success:true };
 }
 
-// A4: registro MANUAL de presença/falta pelo painel (admin), por agendamentoId. Antes
-// o dono não tinha como marcar um no-show pela interface — o verificarFeedback virava
-// todo `confirmado` em `realizado` ~2h depois (faturava no-show indevido). Marcar FALTOU
-// tira o agendamento da auto-realização (verificarFeedback só processa presenca/confirmado).
+// Confirmar a presença antes do horário continua sendo uma confirmação de reserva.
 function actionMarcarPresenca_(b) {
-  var id = b.agendamentoId;
-  if (!id) return respostaErro_('dados_invalidos');
-  var r = findRow_(SHEETS.AGENDAMENTOS, AG.ID, id);
-  if (!r) return { success:false, error:'Agendamento não encontrado' };
-  if (r.obj[AG.STATUS] === STATUS.CANCELADO) return { success:false, error:'Agendamento cancelado' };
-  setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.STATUS, STATUS.PRESENCA);
-  registrarMetrica_('presenca_confirmada', 1, { clienteID: r.obj[AG.CLI_ID], origem:'admin' });
-  return { success:true };
+  return comLockOperacao_(function() {
+    var r = findRow_(SHEETS.AGENDAMENTOS, AG.ID, b.agendamentoId);
+    if (!r || r.obj[AG.STATUS] !== STATUS.CONFIRMADO)
+      return { success:false, error:'A reserva precisa estar confirmada' };
+    setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.STATUS, STATUS.PRESENCA);
+    registrarMetrica_('presenca_confirmada', 1, { clienteID:r.obj[AG.CLI_ID], origem:'admin' });
+    return { success:true };
+  });
 }
+
+function actionConcluirAtendimento_(b) {
+  return registrarComparecimento_(b, STATUS.REALIZADO);
+}
+
 function actionMarcarFalta_(b) {
-  var id = b.agendamentoId;
-  if (!id) return respostaErro_('dados_invalidos');
-  var r = findRow_(SHEETS.AGENDAMENTOS, AG.ID, id);
-  if (!r) return { success:false, error:'Agendamento não encontrado' };
-  if (r.obj[AG.STATUS] === STATUS.CANCELADO) return { success:false, error:'Agendamento cancelado' };
-  setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.STATUS, STATUS.FALTOU);
-  removerEventoCalendar_(id); // libera o horário no Calendar
-  registrarMetrica_('falta_registrada', 1, { clienteID: r.obj[AG.CLI_ID] });
-  return { success:true };
+  var result = registrarComparecimento_(b, STATUS.FALTOU);
+  if (result.success && result.alterado) {
+    removerEventoCalendar_(b.agendamentoId);
+    registrarMetrica_('falta_registrada', 1, { clienteID:result.clienteId, origem:'admin' });
+  }
+  return result;
+}
+
+function registrarComparecimento_(b, destino) {
+  if (!b.agendamentoId) return respostaErro_('dados_invalidos');
+  return comLockOperacao_(function() {
+    var encontrados = [];
+    getAgendamentos_().forEach(function(a, i) {
+      if (String(a[AG.ID]) === String(b.agendamentoId)) encontrados.push({ rowIndex:i+2, obj:a });
+    });
+    if (encontrados.length !== 1)
+      return { success:false, error:encontrados.length ? 'ID duplicado. Revise o cadastro do agendamento' : 'Agendamento não encontrado' };
+    var r = encontrados[0];
+    var o = r.obj, anterior = o[AG.STATUS];
+    if ([STATUS.CONFIRMADO, STATUS.PRESENCA, STATUS.FALTOU, STATUS.REALIZADO].indexOf(anterior) === -1)
+      return { success:false, error:'O estado atual não permite registrar comparecimento' };
+    var eventos = o[AG.PRESENCA_HIST] ? parseJSON_(o[AG.PRESENCA_HIST], null) : [];
+    if (!Array.isArray(eventos)) return { success:false, error:'Histórico de presença inválido' };
+    if (anterior === destino && (destino === STATUS.FALTOU || realizadoVerificado_(o)))
+      return respostaComparecimento_(o[AG.CLI_ID], destino, false);
+    var data = diaFinanceiro_(o[AG.DATA], tz_());
+    var hora = o[AG.HORA] instanceof Date ? Utilities.formatDate(o[AG.HORA], tz_(), 'HH:mm') : String(o[AG.HORA]);
+    var inicio = data && /^([01]\d|2[0-3]):[0-5]\d$/.test(hora) ? parseDataHora_(data, hora) : null;
+    if (!inicio) return { success:false, error:'Revise a data e a hora do agendamento' };
+    var duracao = Number(o[AG.DUR]);
+    if (Date.now() < inicio.getTime() + (duracao > 0 ? duracao : 45) * 60000)
+      return { success:false, error:'Aguarde o fim do horário reservado' };
+    var revisao = anterior === STATUS.REALIZADO || anterior === STATUS.FALTOU || data < hojeISO_();
+    var motivo = String(b.motivo || '').trim().slice(0, 300);
+    if (revisao && !motivo) return { success:false, error:'Informe o motivo da revisão e a evidência consultada' };
+
+    eventos.push({ em:nowISO_(), de:anterior, para:destino, motivo:motivo, revisao:revisao || !!motivo });
+    var sh = sheet_(SHEETS.AGENDAMENTOS);
+    garantirColuna_(sh, AG.PRESENCA_HIST, HEADERS.AGENDAMENTOS[AG.PRESENCA_HIST]);
+    var valores = sh.getRange(r.rowIndex, AG.STATUS + 1, 1, AG.PRESENCA_HIST - AG.STATUS + 1).getValues()[0];
+    valores[0] = destino;
+    valores[AG.PRESENCA_HIST - AG.STATUS] = JSON.stringify(eventos);
+    sh.getRange(r.rowIndex, AG.STATUS + 1, 1, valores.length).setValues([valores]);
+    SpreadsheetApp.flush();
+    return respostaComparecimento_(o[AG.CLI_ID], destino, true);
+  });
+}
+
+function respostaComparecimento_(clienteId, status, alterado) {
+  return { success:true, status:status, alterado:alterado, clienteId:clienteId,
+    marcosFidelidade: progressoMarcos_(clienteId, dadosMarcos_(getAgendamentos_())) };
+}
+
+function comLockOperacao_(fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return { success:false, error:'Operação em andamento. Tente novamente.' };
+  try {
+    return fn();
+  } finally {
+    try { SpreadsheetApp.flush(); }
+    finally { lock.releaseLock(); }
+  }
+}
+
+function garantirColuna_(sh, indice, titulo) {
+  var cel = sh.getRange(1, indice + 1);
+  var atual = cel.getValue();
+  if (!atual) cel.setValue(titulo);
+  else if (atual !== titulo) throw new Error('Coluna reservada para ' + titulo + ' já está ocupada');
 }
 
 function actionReagendar_(b) {
+  return comLockOperacao_(function() { return actionReagendarComLock_(b); });
+}
+function actionReagendarComLock_(b) {
   var id = b.agendamentoId;
   var novo = b.novoHorario || {};
   var data = novo.data || b.data, hora = novo.hora || b.horario || b.hora;
   var r = findRow_(SHEETS.AGENDAMENTOS, AG.ID, id);
   if (!r) return { success:false, error:'Agendamento não encontrado' };
+
+  if ([STATUS.CONFIRMADO, STATUS.PRESENCA, STATUS.AGUARDANDO].indexOf(r.obj[AG.STATUS]) === -1)
+    return { success:false, error:'Este agendamento não pode ser reagendado' };
 
   // dados do agendamento atual (para checar conflito e recriar o evento no Calendar)
   var dataFinal = data || r.obj[AG.DATA];
@@ -1234,6 +1313,9 @@ function actionComandaCriar_(b) {
   return { success:true, id:id, clienteId:clienteId, nome:nome };
 }
 function actionComandaAtualizar_(b) {
+  return comLockOperacao_(function() { return actionComandaAtualizarComLock_(b); });
+}
+function actionComandaAtualizarComLock_(b) {
   var r = findRow_(SHEETS.COMANDAS, CM.ID, b.id); if (!r) return { success:false, error:'Comanda não encontrada' };
   if (r.obj[CM.STATUS] !== 'aberta') return { success:false, error:'Comanda já fechada' };
   var itens = Array.isArray(b.itens) ? b.itens.map(function(it){ var o = { nome:sanitizar_(String(it.nome||'')).slice(0,80), preco:Number(it.preco)||0, qtd:Math.max(1, parseInt(it.qtd,10)||1) }; if (it.produtoId != null) o.produtoId = it.produtoId; return o; }) : parseJSON_(r.obj[CM.ITENS], []);
@@ -1245,6 +1327,9 @@ function actionComandaAtualizar_(b) {
   return { success:true, total:total };
 }
 function actionComandaFechar_(b) {
+  return comLockOperacao_(function() { return actionComandaFecharComLock_(b); });
+}
+function actionComandaFecharComLock_(b) {
   var r = findRow_(SHEETS.COMANDAS, CM.ID, b.id); if (!r) return { success:false, error:'Comanda não encontrada' };
   if (r.obj[CM.STATUS] !== 'aberta') return { success:false, error:'Comanda já fechada' };
   var itens = parseJSON_(r.obj[CM.ITENS], []);
@@ -1252,9 +1337,22 @@ function actionComandaFechar_(b) {
   var total = Number(r.obj[CM.TOTAL]) || comandaTotal_(itens, r.obj[CM.DESCONTO]);
   var pgto = b.fiado ? 'fiado' : (b.formaPagamento && typeof b.formaPagamento === 'object')
     ? JSON.stringify(b.formaPagamento) : String(b.formaPagamento||'dinheiro');
-  setCell_(SHEETS.COMANDAS, r.rowIndex, CM.PAGAMENTO, pgto);
-  setCell_(SHEETS.COMANDAS, r.rowIndex, CM.STATUS, 'fechada');
-  setCell_(SHEETS.COMANDAS, r.rowIndex, CM.FECHADA, nowISO_());
+  var codigo = String(b.cupom || '').trim().toUpperCase();
+  if (ehCupomMarco_(codigo)) {
+    var validacao = actionCupomValidar_({ codigo:codigo, comandaId:b.id, total:comandaTotal_(itens, 0) });
+    if (!validacao.success) return validacao;
+    total = Math.round(comandaTotal_(itens, validacao.desconto) * 100) / 100;
+    if (!(validacao.desconto > 0) || Number(b.descontoMarco) !== validacao.desconto || Number(b.totalMarco) !== total)
+      return { success:false, error:'Reaplique o cupom e confira os pagamentos antes de fechar a comanda' };
+    var sh = sheet_(SHEETS.COMANDAS);
+    garantirColuna_(sh, CM.CUPOM_MARCO, HEADERS.COMANDAS[CM.CUPOM_MARCO]);
+    sh.getRange(r.rowIndex, CM.DESCONTO + 1, 1, CM.CUPOM_MARCO - CM.DESCONTO + 1)
+      .setValues([[validacao.desconto, total, pgto, 'fechada', r.obj[CM.ABERTA], nowISO_(), codigo]]);
+  } else {
+    setCell_(SHEETS.COMANDAS, r.rowIndex, CM.PAGAMENTO, pgto);
+    setCell_(SHEETS.COMANDAS, r.rowIndex, CM.STATUS, 'fechada');
+    setCell_(SHEETS.COMANDAS, r.rowIndex, CM.FECHADA, nowISO_());
+  }
   if (total > 0) {
     // FIADO: registra o total como conta A RECEBER (categoria/Status 'fiado'/'aberto') em vez de
     // entrada recebida; quita depois em fiadoQuitar. Sem fiado = entrada normal.
@@ -1272,9 +1370,15 @@ function actionComandaFechar_(b) {
   } catch (e) { logErro_('estoque_baixa', e); }
   var pontosGanhos = 0;
   if (r.obj[CM.CLI_ID] && total > 0 && !b.fiado) { pontosGanhos = Math.floor(total); addPontos_(r.obj[CM.CLI_ID], pontosGanhos, 'Comanda ' + r.obj[CM.ID]); } // 1 ponto por R$1 (no fiado, credita ao quitar)
-  if (b.cupom) incrementarUsoCupom_(b.cupom); // A2
+  if (codigo && !ehCupomMarco_(codigo)) incrementarUsoCupom_(codigo); // A2
   registrarMetrica_('comanda_fechada', total, { comandaId:r.obj[CM.ID], itens:itens.length, fiado:!!b.fiado, gorjeta:gorjeta });
-  return { success:true, total:total, pontosGanhos:pontosGanhos, fiado:!!b.fiado, gorjeta:gorjeta };
+  var result = { success:true, total:total, pontosGanhos:pontosGanhos, fiado:!!b.fiado, gorjeta:gorjeta };
+  if (ehCupomMarco_(codigo)) {
+    SpreadsheetApp.flush();
+    result.clienteId = r.obj[CM.CLI_ID];
+    result.marcosFidelidade = progressoMarcos_(result.clienteId, dadosMarcos_(getAgendamentos_()));
+  }
+  return result;
 }
 // FIADO (v16): lista as contas em aberto e quita (vira entrada recebida).
 function actionFiadoListar_() {
@@ -1322,12 +1426,16 @@ function actionComandaListar_() {
 
 // CUPONS ──────────────────────────────────────────────────────────────────────
 function actionCupomListar_() {
-  return { success:true, cupons: getRowsData_(SHEETS.CUPONS).map(function(r){ return {
+  var cupons = cuponsComResgates_(getRowsData_(SHEETS.COMANDAS));
+  return { success:true, cupons: Object.keys(cupons).map(function(codigo){ var r = cupons[codigo]; return {
     codigo:r[CP.CODIGO], tipo:r[CP.TIPO], valor:Number(r[CP.VALOR])||0, validade:String(r[CP.VALIDADE]||''),
     usoMax:Number(r[CP.USO_MAX])||0, usoCount:Number(r[CP.USO_COUNT])||0, ativo:ehVerdadeiro_(r[CP.ATIVO]) };
   }) };
 }
 function actionCupomSalvar_(b) {
+  return comLockOperacao_(function() { return actionCupomSalvarComLock_(b); });
+}
+function actionCupomSalvarComLock_(b) {
   var cod = String(b.codigo||'').trim().toUpperCase(); if (!cod) return { success:false, error:'Código vazio' };
   var r = findRow_(SHEETS.CUPONS, CP.CODIGO, cod);
   var tipo = (b.tipo === 'fixo') ? 'fixo' : 'percent';
@@ -1349,15 +1457,25 @@ function actionCupomValidar_(b) {
   var r = findRow_(SHEETS.CUPONS, CP.CODIGO, cod);
   if (!r) return { success:false, error:'Cupom não encontrado' };
   var o = r.obj;
+  if (ehCupomMarco_(cod)) {
+    var comanda = b.comandaId && findRow_(SHEETS.COMANDAS, CM.ID, b.comandaId);
+    if (!comanda || comanda.obj[CM.STATUS] !== 'aberta' || !comanda.obj[CM.CLI_ID])
+      return { success:false, error:'Vincule uma comanda aberta ao cliente para usar este cupom' };
+    var dados = dadosMarcos_(getAgendamentos_());
+    var recompensa = progressoMarcos_(comanda.obj[CM.CLI_ID], dados).recompensas.find(function(m){ return m.codigo === cod; });
+    if (!recompensa || recompensa.status !== 'disponivel')
+      return { success:false, error:'Recompensa indisponível para o cliente desta comanda' };
+    o = dados.cupons[cod];
+  }
   if (!ehVerdadeiro_(o[CP.ATIVO])) return { success:false, error:'Cupom inativo' };
-  var validade = String(o[CP.VALIDADE]||'');
+  var validade = o[CP.VALIDADE] ? diaFinanceiro_(o[CP.VALIDADE], tz_()) : '';
   if (validade && validade < hojeISO_()) return { success:false, error:'Cupom vencido' };
   var usoMax = Number(o[CP.USO_MAX])||0, usoCount = Number(o[CP.USO_COUNT])||0;
   if (usoMax > 0 && usoCount >= usoMax) return { success:false, error:'Cupom esgotado' };
   var total = Number(b.total)||0;
   var desconto = (o[CP.TIPO] === 'percent') ? Math.round(total * (Number(o[CP.VALOR])||0)) / 100 : (Number(o[CP.VALOR])||0);
   desconto = Math.min(desconto, total);
-  return { success:true, codigo:cod, tipo:o[CP.TIPO], valor:Number(o[CP.VALOR])||0, desconto:desconto };
+  return { success:true, codigo:cod, marco:ehCupomMarco_(cod), tipo:o[CP.TIPO], valor:Number(o[CP.VALOR])||0, desconto:desconto };
 }
 
 // PONTOS (v7) — saldo na coluna CLI.PONTOS + histórico append-only no sheet Pontos
@@ -1462,12 +1580,14 @@ function actionDashboard_(perfil) {
       .map(function(a){ return { data:a[AG.DATA], horario:a[AG.HORA], servico:a[AG.SERV], preco:Number(a[AG.PRECO])||0, status:a[AG.STATUS] }; });
   };
   var fidCfg = getConfig_().fidelidade || fidelidadeDefault_();
+  var dadosMarcos = dadosMarcos_(ags);
   var clientes = getClientes_().map(function(c){
     var cls = classificarCliente_(c[CLI.ID]);
     return { clienteID:c[CLI.ID], nome:c[CLI.NOME], telefone:c[CLI.TEL], totalVisitas:Number(c[CLI.TOTAL])||0,
              ultimoAgendamento:c[CLI.ULTIMO_AG], ultimoLembrete:c[CLI.ULTIMO_LEM], intervaloDias:Number(c[CLI.INTERVALO])||15, diasDesde:diasDesde_(c[CLI.ULTIMO_AG]),
              score:cls.score, nivel:cls.nivel, nivelEmoji:cls.nivelEmoji, status:cls.statusLabel, statusCor:cls.statusCor, risco:shouldFlagRisk_(c[CLI.ID]), cancelamentos:contarCancelamentos_(c[CLI.ID]),
              gasto:gastoDe_(c[CLI.ID]), proximo:proximoDe_(c[CLI.ID]), historico:historicoDe_(c[CLI.ID]), bloqueado:ehBloqueado_(c), pontos:Number(c[CLI.PONTOS])||0,
+             marcosFidelidade: progressoMarcos_(c[CLI.ID], dadosMarcos),
              fidelidade: nivelFidelidade_(porCliente_[c[CLI.ID]]||[], fidCfg) }; // nível por frequência (janela móvel)
   }).sort(function(a,b){ return a.score - b.score; }); // piores primeiro (ação imediata)
   return {
@@ -2252,6 +2372,9 @@ function verificarReativacao() {
 
 // Todo dia ao meio-dia: marca faltas (confirmado/presenca vencidos)
 function registrarFaltas() {
+  return comLockOperacao_(registrarFaltasComLock_);
+}
+function registrarFaltasComLock_() {
   var hoje = hojeISO_();
   var rows = getRowsRaw_(SHEETS.AGENDAMENTOS);
   for (var i = 1; i < rows.length; i++) {
@@ -2263,22 +2386,27 @@ function registrarFaltas() {
   }
 }
 
-// V2: a cada 1h — NPS 2h após o horário; abre estado NPS e marca realizado
+// NPS após conclusão registrada pelo painel. Revisões históricas não disparam pesquisa.
 function verificarFeedback() {
-  var agora = new Date();
   getAgendamentos_().forEach(function(a) {
-    if (a[AG.STATUS] !== STATUS.PRESENCA && a[AG.STATUS] !== STATUS.CONFIRMADO) return;
-    var quando = new Date(a[AG.DATA] + 'T' + (a[AG.HORA].length===5 ? a[AG.HORA] : '00:00') + ':00');
-    if (isNaN(quando.getTime())) return;
-    var horas = (agora.getTime() - quando.getTime()) / 3600000;
-    if (horas >= 1.5 && horas <= 2.5 && !jaProcessou_('nps_' + a[AG.ID])) {
-      var r = findRow_(SHEETS.AGENDAMENTOS, AG.ID, a[AG.ID]);
-      if (r) setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.STATUS, STATUS.REALIZADO);
-      setEstado_(telLimpo_(a[AG.TEL]), { etapa:'NPS', agId:a[AG.ID] });
-      enviarWhatsApp_(a[AG.TEL], 'Obrigado pela preferência 💈 Como foi sua experiência hoje? Avalie de 1 a 5 ⭐');
-      marcarProcessado_('nps_' + a[AG.ID]);
-    }
+    if (!npsDaConclusao_(a)) return;
+    var alvo = comLockOperacao_(function() {
+      var atual = findRow_(SHEETS.AGENDAMENTOS, AG.ID, a[AG.ID]);
+      if (!atual || !npsDaConclusao_(atual.obj)) return null;
+      var chave = 'nps_' + a[AG.ID];
+      if (jaProcessou_(chave)) return null;
+      marcarProcessado_(chave);
+      return { tel:atual.obj[AG.TEL], id:a[AG.ID] };
+    });
+    if (!alvo || !alvo.tel) return;
+    setEstado_(telLimpo_(alvo.tel), { etapa:'NPS', agId:alvo.id });
+    enviarWhatsApp_(alvo.tel, 'Obrigado pela preferência 💈 Como foi sua experiência hoje? Avalie de 1 a 5 ⭐');
   });
+}
+
+function npsDaConclusao_(a) {
+  var evento = realizadoVerificado_(a);
+  return evento && !evento.revisao && Date.now() - Date.parse(evento.em) <= 86400000;
 }
 
 // ─── SCORE DE CONFIANÇA ─────────────────────────────────────────────────────
@@ -2425,12 +2553,12 @@ function processarWebhookMP_(e, body) {
       // converteu outro cliente, e só então o cliente pagou o Pix antigo). NÃO reconfirma
       // (evita dois confirmados no mesmo horário); marca pago p/
       // idempotência e avisa o dono para tratar estorno/crédito.
-      if (o[AG.STATUS] === STATUS.CANCELADO) {
+      if ([STATUS.CANCELADO, STATUS.FALTOU, STATUS.REALIZADO].indexOf(o[AG.STATUS]) !== -1) {
         setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG_SINAL, 'pago');
-        notificarDono_('⚠️ Pix pago de agendamento JÁ CANCELADO: ' + o[AG.NOME] + ' — ' + o[AG.SERV] + ' em ' + dataBR_(o[AG.DATA]) + ' às ' + o[AG.HORA] + '. Avaliar devolução/crédito do sinal.');
+        notificarDono_('⚠️ Pix pago de agendamento que já saiu da espera de sinal: ' + o[AG.NOME] + ' — ' + o[AG.SERV] + ' em ' + dataBR_(o[AG.DATA]) + ' às ' + o[AG.HORA] + '. Avaliar devolução/crédito do sinal.');
         return;
       }
-      setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.STATUS, STATUS.CONFIRMADO);
+      if (o[AG.STATUS] === STATUS.AGUARDANDO) setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.STATUS, STATUS.CONFIRMADO);
       setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG_SINAL, 'pago');
       var emailCli = '';
       var rc = findClienteByTel_(telLimpo_(o[AG.TEL])); if (rc) emailCli = rc.obj[CLI.EMAIL] || '';
@@ -2731,7 +2859,6 @@ function upsertCliente_(nome, tel, dataAg, nascimento, clienteIDHint, intervaloH
     setCell_(SHEETS.CLIENTES, r.rowIndex, CLI.ULTIMO_AG, dataAg); // col E real — nunca lembrete
     if (email && validarEmail_(email) && !r.obj[CLI.EMAIL]) setCell_(SHEETS.CLIENTES, r.rowIndex, CLI.EMAIL, email);
     if (foto) setCell_(SHEETS.CLIENTES, r.rowIndex, CLI.FOTO, foto); // atualiza foto se enviada
-    verificarMarcosFidelidade_(r.obj[CLI.ID], tel, r.obj[CLI.NOME] || nome, novoTotal); // Item 3
     return { id: r.obj[CLI.ID], novo:false, total:novoTotal };
   }
   var id = (clienteIDHint && /^CLI-\d+$/.test(clienteIDHint)) ? clienteIDHint : gerarClienteId_();
@@ -2742,22 +2869,76 @@ function upsertCliente_(nome, tel, dataAg, nascimento, clienteIDHint, intervaloH
   return { id:id, novo:true, total:1 };
 }
 
-// ── Marcos de fidelidade automáticos (SEÇÃO 23) — 5ª / 10ª / 20ª visita ──────
-// Dispara cupom no WhatsApp ao atingir o marco. Anti-duplicata por Script Prop.
-var MARCOS_FIDELIDADE = {
-  5:  { cupom:'FIEL5',  texto:'🎉 Essa é sua *5ª visita*! Você ganhou o cupom *FIEL5*: 10% no próximo serviço. Obrigado pela confiança! 💈' },
-  10: { cupom:'OURO10', texto:'🥇 *10ª visita!* Você subiu para o nível *Ouro*. Use *OURO10* e ganhe 15% no próximo corte. 🙌' },
-  20: { cupom:'VIP20',  texto:'💎 *20ª visita!* Você agora é *VIP AQUINO*. Use *VIP20*: 20% de desconto + prioridade na agenda. 🥂' },
-};
-function verificarMarcosFidelidade_(clienteId, tel, nome, totalVisitas) {
-  var marco = MARCOS_FIDELIDADE[totalVisitas];
-  if (!marco) return;
-  var chave = 'marco_' + clienteId + '_' + totalVisitas;
-  if (jaProcessou_(chave)) return;
-  marcarProcessado_(chave);
-  enviarWhatsApp_(tel, (nome ? (nome + ', ') : '') + marco.texto);
-  notificarDono_('🏆 ' + (nome || tel) + ' atingiu a ' + totalVisitas + 'ª visita (cupom ' + marco.cupom + ').');
+// Marcos por atendimento concluído, independentes do nível por frequência e dos pontos.
+var MARCOS_FIDELIDADE = { 5:'FIEL5', 10:'OURO10', 20:'VIP20' };
+
+function realizadoVerificado_(a) {
+  if (a[AG.STATUS] !== STATUS.REALIZADO) return null;
+  var eventos = parseJSON_(a[AG.PRESENCA_HIST], []);
+  var ultimo = Array.isArray(eventos) && eventos[eventos.length - 1];
+  return ultimo && ultimo.para === STATUS.REALIZADO ? ultimo : null;
 }
+
+function dadosMarcos_(agendamentos) {
+  var visitas = Object.create(null), ids = Object.create(null);
+  agendamentos.forEach(function(a) {
+    var id = a[AG.ID];
+    if (id) ids[id] = (ids[id] || 0) + 1;
+  });
+  agendamentos.forEach(function(a) {
+    var clienteId = a[AG.CLI_ID];
+    if (clienteId && ids[a[AG.ID]] === 1 && realizadoVerificado_(a))
+      visitas[clienteId] = (visitas[clienteId] || 0) + 1;
+  });
+  var comandas = getRowsData_(SHEETS.COMANDAS);
+  var usados = Object.create(null);
+  comandas.forEach(function(c) {
+    if (c[CM.STATUS] === 'fechada' && c[CM.CUPOM_MARCO])
+      usados[c[CM.CLI_ID] + ':' + c[CM.CUPOM_MARCO]] = true;
+  });
+  return { visitas:visitas, usados:usados, cupons:cuponsComResgates_(comandas), hoje:hojeISO_(), props:props_().getProperties() };
+}
+
+function cuponsComResgates_(comandas) {
+  var cupons = Object.create(null), resgates = Object.create(null);
+  comandas.forEach(function(c) {
+    var codigo = c[CM.CUPOM_MARCO];
+    if (c[CM.STATUS] === 'fechada' && codigo) resgates[codigo] = (resgates[codigo] || 0) + 1;
+  });
+  getRowsData_(SHEETS.CUPONS).forEach(function(c) {
+    c[CP.USO_COUNT] = (Number(c[CP.USO_COUNT]) || 0) + (resgates[c[CP.CODIGO]] || 0);
+    cupons[c[CP.CODIGO]] = c;
+  });
+  return cupons;
+}
+
+function progressoMarcos_(clienteId, dados) {
+  var visitas = dados.visitas[clienteId] || 0;
+  var marcos = Object.keys(MARCOS_FIDELIDADE).map(Number);
+  var recompensas = marcos.filter(function(marco) {
+    return marco <= visitas || dados.usados[clienteId + ':' + MARCOS_FIDELIDADE[marco]];
+  }).map(function(marco) {
+    var codigo = MARCOS_FIDELIDADE[marco], c = dados.cupons[codigo];
+    var status = 'disponivel';
+    if (dados.usados[clienteId + ':' + codigo]) status = 'usada';
+    else if (dados.props['done_marco_' + clienteId + '_' + marco] === '1') status = 'em_revisao';
+    else if (!cupomDisponivel_(c, dados.hoje) || !(Number(c[CP.VALOR]) > 0)) status = 'indisponivel';
+    return { marco:marco, codigo:codigo, status:status, tipo:c ? c[CP.TIPO] : '', valor:c ? Number(c[CP.VALOR]) : 0 };
+  });
+  return { visitasConcluidas:visitas, proximoMarco:marcos.find(function(marco){ return marco > visitas; }) || null, recompensas:recompensas };
+}
+
+function cupomDisponivel_(o, hoje) {
+  if (!o || !ehVerdadeiro_(o[CP.ATIVO])) return false;
+  var validade = o[CP.VALIDADE] ? diaFinanceiro_(o[CP.VALIDADE], tz_()) : '';
+  var limite = Number(o[CP.USO_MAX]) || 0;
+  return (!validade || validade >= hoje) && (limite <= 0 || Number(o[CP.USO_COUNT] || 0) < limite);
+}
+
+function ehCupomMarco_(codigo) {
+  return Object.keys(MARCOS_FIDELIDADE).some(function(m){ return MARCOS_FIDELIDADE[m] === codigo; });
+}
+
 function findClienteByTel_(tel) {
   var rows = getClientes_();
   var q = telLimpo_(tel); // B5: normaliza a busca (aceita com/sem 55)
@@ -2897,6 +3078,9 @@ function setupSheets() {
   Logger.log('Abas criadas: ' + Object.keys(SHEETS).map(function(k){return SHEETS[k];}).join(', '));
 }
 function verificarSinalExpirado() {
+  return comLockOperacao_(verificarSinalExpiradoComLock_);
+}
+function verificarSinalExpiradoComLock_() {
   // SPEC 3.5 / §8 — sinal não pago em 30min: cancela, libera o slot, avisa o cliente e chama a fila.
   var agora = Date.now();
   var LIMITE_MS = 30 * 60000; // 30 minutos
@@ -2915,7 +3099,7 @@ function verificarSinalExpirado() {
 function criarTriggers() {
   ScriptApp.getProjectTriggers().forEach(function(t){ ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('verificarLembretes').timeBased().everyHours(1).create();
-  ScriptApp.newTrigger('verificarFeedback').timeBased().everyHours(1).create(); // P0-1: marca realizado + dispara NPS
+  ScriptApp.newTrigger('verificarFeedback').timeBased().everyHours(1).create(); // NPS após conclusão registrada
   ScriptApp.newTrigger('registrarFaltas').timeBased().atHour(12).everyDays(1).create();
   ScriptApp.newTrigger('verificarLembrete5Dias').timeBased().atHour(9).everyDays(1).create();
   ScriptApp.newTrigger('verificarReativacao').timeBased().atHour(10).everyDays(1).create();
