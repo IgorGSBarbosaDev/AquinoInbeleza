@@ -27,7 +27,7 @@ var HEADERS = {
   // Dependentes (col K) também é append-only: JSON [{nome,nascimento}] dos filhos/dependentes.
   // Foto (col L) também é append-only: link da foto do cliente (no Google Drive).
   // Pontos (col N) é append-only: saldo de pontos de fidelidade (ERP v7).
-  CLIENTES:     ['ClienteID','Telefone','Nome','NomeAbreviado','UltimoAgendamento','TotalAgendamentos','IntervaloDias','Nascimento','UltimoLembrete','Email','Dependentes','Foto','Bloqueado','Pontos'],
+  CLIENTES:     ['ClienteID','Telefone','Nome','NomeAbreviado','UltimoAgendamento','TotalAgendamentos','IntervaloDias','Nascimento','UltimoLembrete','Email','Dependentes','Foto','Bloqueado','Pontos','MescladoPara'],
   // Para (col O) também é append-only: nome do dependente quando o atendimento é p/ um filho.
   AGENDAMENTOS: ['ID','Nome','NomeAbreviado','Telefone','ClienteID','Servico','Duracao','Data','Horario','Preco','Status','CriadoEm','SinalStatus','Barbeiro','Para','Observacao','HistoricoPresenca'],
   FINANCEIRO:   ['Data','Tipo','Categoria','Descricao','Valor','Profissional','AgendamentoID','FormaPagamento','Status'],
@@ -48,7 +48,7 @@ var HEADERS = {
 };
 
 // Índices de coluna (0-based) — espelham os mnemônicos do master
-var CLI = { ID:0, TEL:1, NOME:2, ABREV:3, ULTIMO_AG:4, TOTAL:5, INTERVALO:6, NASC:7, ULTIMO_LEM:8, EMAIL:9, DEP:10, FOTO:11, BLOQ:12, PONTOS:13 };
+var CLI = { ID:0, TEL:1, NOME:2, ABREV:3, ULTIMO_AG:4, TOTAL:5, INTERVALO:6, NASC:7, ULTIMO_LEM:8, EMAIL:9, DEP:10, FOTO:11, BLOQ:12, PONTOS:13, MESCLADO:14 };
 var AG  = { ID:0, NOME:1, ABREV:2, TEL:3, CLI_ID:4, SERV:5, DUR:6, DATA:7, HORA:8, PRECO:9, STATUS:10, CRIADO:11, SINAL:12, BARBEIRO:13, PARA:14, OBS:15, PRESENCA_HIST:16 };
 var MP_ = { ID:0, TS:1, TIPO:2, DESTINO:3, CONTEUDO:4, TENTATIVAS:5, ERRO:6, STATUS:7 };
 
@@ -466,7 +466,7 @@ function doPost(e) {
       case 'confirmarPresenca':return json_(actionConfirmarPresenca_(body));
       case 'registrarFila':    return json_(actionRegistrarFila_(body));
       case 'reagendar':        return json_(actionReagendar_(body));
-      case 'atualizarPerfil':  return json_(actionAtualizarPerfil_(body));
+      case 'atualizarPerfil':  return json_(comLockOperacao_(function(){ return actionAtualizarPerfil_(body); }));
       case 'uploadFoto':       return json_(actionUploadFoto_(body));
       case 'enviarLembrete':   return json_(actionEnviarLembrete_(body));
       case 'enviarSinal':      return json_(actionEnviarSinal_(body));
@@ -485,17 +485,22 @@ function doPost(e) {
       case 'barbeiroCreate':   return requireRole_(body, 'barbeiroCreate',  function(){ return actionBarbeiroCreate_(body); });
       case 'barbeiroUpdate':   return requireRole_(body, 'barbeiroUpdate',  function(){ return actionBarbeiroUpdate_(body); });
       case 'barbeiroDelete':   return requireRole_(body, 'barbeiroDelete',  function(){ return actionBarbeiroDelete_(body); });
-      case 'clienteBloquear':  return requireRole_(body, 'clienteBloquear', function(){ return actionClienteBloquear_(body); });
-      case 'clienteExcluir':   return requireRole_(body, 'clienteExcluir',  function(){ return actionClienteExcluir_(body); });
+      case 'clienteBloquear':  return requireRole_(body, 'clienteBloquear', function(){ return comLockOperacao_(function(){ return actionClienteBloquear_(body); }); });
+      case 'clienteExcluir':   return requireRole_(body, 'clienteExcluir',  function(){ return comLockOperacao_(function(){ return actionClienteExcluir_(body); }); });
+      case 'clienteMesclagemListar': return requireAdmin_(body, actionClienteMesclagemListar_);
+      case 'clienteMesclagemPrevia': return requireAdmin_(body, function(){ return comLockOperacao_(function(){ return actionClienteMesclagemPrevia_(body); }); });
+      case 'clienteMesclagemConfirmar': return requireAdmin_(body, function(){ return comLockOperacao_(function(){ return actionClienteMesclagemConfirmar_(body); }); });
+      case 'clienteComandas':  return requireAdmin_(body, function(){ return actionClienteComandas_(body); });
+      case 'clienteHistorico': return requireAdmin_(body, function(){ return actionClienteHistorico_(body); });
       case 'listarFila':       return requireRole_(body, 'listarFila',      function(){ return { success:true, fila: listarFilaAtiva_() }; });
       case 'campanha':         return requireRole_(body, 'campanha',        function(){ return actionCampanha_(body); });
-      case 'importarClientes': return requireRole_(body, 'importarClientes', function(){ return importarClientes_(body); });
+      case 'importarClientes': return requireRole_(body, 'importarClientes', function(){ return comLockOperacao_(function(){ return importarClientes_(body); }); });
       case 'estornarSinal':    return requireRole_(body, 'estornarSinal',    function(){ return estornarSinal_(body); });
       case 'caixaStatus':      return requireRole_(body, 'caixaStatus',      function(){ return actionCaixaStatus_(); });
       case 'caixaAbrir':       return requireRole_(body, 'caixaAbrir',       function(){ return actionCaixaAbrir_(body); });
       case 'caixaFechar':      return requireRole_(body, 'caixaFechar',      function(){ return actionCaixaFechar_(body); });
       case 'caixaSangria':     return requireRole_(body, 'caixaSangria',     function(){ return actionCaixaSangria_(body); });
-      case 'comandaCriar':     return requireRole_(body, 'comandaCriar',     function(){ return actionComandaCriar_(body); });
+      case 'comandaCriar':     return requireRole_(body, 'comandaCriar',     function(){ return comLockOperacao_(function(){ return actionComandaCriar_(body); }); });
       case 'comandaAtualizar': return requireRole_(body, 'comandaAtualizar', function(){ return actionComandaAtualizar_(body); });
       case 'comandaFechar':    return requireRole_(body, 'comandaFechar',    function(){ return actionComandaFechar_(body); });
       case 'fiadoListar':      return requireRole_(body, 'comandaFechar',    function(){ return actionFiadoListar_(); });
@@ -507,7 +512,7 @@ function doPost(e) {
       case 'comissao':         return requireRole_(body, 'comissao',         function(){ return actionComissao_(body); });
       case 'metasPainel':      return requireRole_(body, 'comissao',         function(){ return actionMetasPainel_(body); });
       case 'resumoMensal':     return requireRole_(body, 'comissao',         function(){ return actionResumoMensal_(body); });
-      case 'pontosResgatar':   return requireRole_(body, 'pontosResgatar',   function(){ return actionPontosResgatar_(body); });
+      case 'pontosResgatar':   return requireRole_(body, 'pontosResgatar',   function(){ return comLockOperacao_(function(){ return actionPontosResgatar_(body); }); });
       case 'bloqueioListar':   return requireRole_(body, 'bloqueioListar',   function(){ return actionBloqueioListar_(); });
       case 'bloqueioCriar':    return requireRole_(body, 'bloqueioCriar',    function(){ return actionBloqueioCriar_(body); });
       case 'bloqueioRemover':  return requireRole_(body, 'bloqueioRemover',  function(){ return actionBloqueioRemover_(body); });
@@ -607,7 +612,7 @@ function respostaErro_(code) {
     sem_permissao:'Seu perfil não tem permissão para esta ação',
     servico_invalido:'Serviço indisponível. Atualize a página e escolha um serviço da lista.',
   };
-  return { success:false, error: msgs[code] || 'Erro' };
+  return { success:false, code:code, error: msgs[code] || 'Erro' };
 }
 
 // ─── AÇÕES DO SITE (respostas canônicas do master) ─────────────────────────
@@ -662,6 +667,275 @@ function actionVerificarCliente_(p) {
     marcosFidelidade: progressoMarcos_(o[CLI.ID], dadosMarcos_(getAgendamentos_())),
     fidelidade: nivelFidelidadeDe_(tel), // nível por frequência (janela móvel) p/ o cliente ver no portal
   };
+}
+
+// ─── REVISÃO ADMINISTRATIVA DE DUPLICATAS ────────────────────────────────────────
+var MESCLAGENS_ABA = 'MesclagensClientes';
+var MESCLAGENS_CAB = ['OperacaoID','ConfirmadoEm','Perfil','PrincipalID','ArquivadoID','Vinculos','CamposAlterados'];
+var MESCLAGEM_VINCULOS = [
+  { aba:SHEETS.AGENDAMENTOS, coluna:AG.CLI_ID },
+  { aba:SHEETS.COMANDAS, coluna:CM.CLI_ID },
+  { aba:SHEETS.FILA_ESPERA, coluna:FE.CLI_ID },
+  { aba:SHEETS.FEEDBACKS, coluna:1 },
+  { aba:SHEETS.PONTOS, coluna:1 },
+];
+
+function linhasExistentes_(nome) {
+  var aba = ss_().getSheetByName(nome);
+  return aba ? aba.getDataRange().getValues() : [];
+}
+
+function registroMesclagem_(row) {
+  return {
+    operacaoId:row[0], confirmadoEm:row[1], perfil:row[2], principalId:row[3], duplicadoId:row[4],
+    vinculos:parseJSON_(row[5], {}), camposAlterados:parseJSON_(row[6], []),
+  };
+}
+
+function actionClienteMesclagemListar_() {
+  var clientes = linhasExistentes_(SHEETS.CLIENTES).slice(1).filter(clienteAtivo_);
+  var grupos = new Map();
+  clientes.forEach(function(c) {
+    var nome = String(c[CLI.NOME] || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/\s+/g, ' ');
+    var campos = [['Telefone',telLimpo_(c[CLI.TEL])], ['E-mail',emailLimpo_(c[CLI.EMAIL])], ['Nome',nome]];
+    campos.forEach(function(campo) {
+      if (!campo[1]) return;
+      var chave = campo.join(':');
+      if (!grupos.has(chave)) grupos.set(chave, { motivo:campo[0], clientes:[] });
+      grupos.get(chave).clientes.push({ id:c[CLI.ID], nome:c[CLI.NOME] });
+    });
+  });
+  var sugestoes = Array.from(grupos.values()).filter(function(g){ return g.clientes.length > 1; });
+  sugestoes.sort(function(a,b){ return Number(a.motivo === 'Nome') - Number(b.motivo === 'Nome'); });
+  return {
+    success:true, sugestoes:sugestoes.slice(0, 30).map(function(g){
+      return { motivo:g.motivo, clientes:g.clientes.slice(0, 10), total:g.clientes.length };
+    }),
+    totalSugestoes:sugestoes.length,
+    recentes:linhasExistentes_(MESCLAGENS_ABA).slice(1).slice(-10).reverse().map(registroMesclagem_),
+  };
+}
+
+function clienteAtivo_(row) { return !!row[CLI.ID] && !row[CLI.MESCLADO]; }
+
+function dataVisitaMesclagem_(v) {
+  return v instanceof Date ? Utilities.formatDate(v, tz_(), 'yyyy-MM-dd') : String(v || '').slice(0, 10);
+}
+
+function perfilMesclagem_(row) {
+  return {
+    id:row[CLI.ID], nome:row[CLI.NOME], telefone:String(row[CLI.TEL] || ''), email:row[CLI.EMAIL] || '',
+    nascimento:row[CLI.NASC] instanceof Date ? Utilities.formatDate(row[CLI.NASC], tz_(), 'dd/MM/yyyy') : row[CLI.NASC] || '',
+    dependentes:parseDependentes_(row[CLI.DEP]), foto:!!row[CLI.FOTO], bloqueado:ehBloqueado_(row),
+    pontos:Number(row[CLI.PONTOS]) || 0, agendamentos:Number(row[CLI.TOTAL]) || 0,
+    ultimoAgendamento:dataVisitaMesclagem_(row[CLI.ULTIMO_AG]), intervaloDias:row[CLI.INTERVALO] || 15,
+  };
+}
+
+function planoMesclagem_(principalId, duplicadoId) {
+  if (!/^CLI-\d+$/.test(principalId) || !/^CLI-\d+$/.test(duplicadoId) || principalId === duplicadoId)
+    return respostaErro_('par_invalido');
+  var clientes = linhasExistentes_(SHEETS.CLIENTES);
+  var colunaArquivo = clientes[0] && clientes[0][CLI.MESCLADO];
+  if ((colunaArquivo && colunaArquivo !== 'MescladoPara') ||
+      (!colunaArquivo && clientes.slice(1).some(function(row){ return row[CLI.MESCLADO]; })))
+    return respostaErro_('estrutura_clientes_incompativel');
+  var principal, duplicado;
+  for (var i = 1; i < clientes.length; i++) {
+    var row = clientes[i];
+    if (row[CLI.ID] === principalId) {
+      if (principal) return respostaErro_('id_cliente_duplicado');
+      principal = { row:row, index:i };
+    }
+    if (row[CLI.ID] === duplicadoId) {
+      if (duplicado) return respostaErro_('id_cliente_duplicado');
+      duplicado = { row:row, index:i };
+    }
+  }
+  if (!principal || !duplicado || !clienteAtivo_(principal.row) || !clienteAtivo_(duplicado.row))
+    return respostaErro_('cadastro_indisponivel');
+  var a = principal.row, b = duplicado.row;
+  var perfil = a.slice();
+  var campos = {};
+  [
+    [CLI.NOME,'Nome'], [CLI.TEL,'Telefone'], [CLI.EMAIL,'E-mail'], [CLI.NASC,'Nascimento'],
+    [CLI.FOTO,'Foto'], [CLI.INTERVALO,'Intervalo de retorno'],
+  ].forEach(function(campo) {
+    var col = campo[0];
+    if (a[col] || !b[col]) return;
+    perfil[col] = b[col] instanceof Date && col === CLI.NASC ? perfilMesclagem_(b).nascimento : b[col];
+    campos[col] = campo[1];
+  });
+  if (campos[CLI.NOME]) {
+    perfil[CLI.ABREV] = formatarNomeAbrev_(perfil[CLI.NOME]);
+    campos[CLI.ABREV] = 'Nome abreviado';
+  }
+  if (!ehBloqueado_(a) && ehBloqueado_(b)) {
+    perfil[CLI.BLOQ] = 'true';
+    campos[CLI.BLOQ] = 'Bloqueio';
+  }
+  perfil[CLI.PONTOS] = (Number(a[CLI.PONTOS]) || 0) + (Number(b[CLI.PONTOS]) || 0);
+  if (perfil[CLI.PONTOS] !== (Number(a[CLI.PONTOS]) || 0)) campos[CLI.PONTOS] = 'Saldo de pontos';
+
+  var deps = parseDependentes_(a[CLI.DEP]), vistos = new Set(deps.map(function(d){ return JSON.stringify(d); }));
+  var incluidos = 0;
+  parseDependentes_(b[CLI.DEP]).forEach(function(d) {
+    var chave = JSON.stringify(d);
+    if (vistos.has(chave)) return;
+    vistos.add(chave);
+    deps.push(d);
+    incluidos++;
+  });
+  if (incluidos) {
+    // A mesclagem conserva a união inteira, inclusive cadastros legados acima do limite do formulário.
+    perfil[CLI.DEP] = JSON.stringify(deps);
+    if (perfil[CLI.DEP].length > 50000) return respostaErro_('dependentes_excedem_limite');
+    campos[CLI.DEP] = 'Dependentes';
+  }
+  var lembreteA = a[CLI.ULTIMO_LEM] instanceof Date ? dataVisitaMesclagem_(a[CLI.ULTIMO_LEM]) : String(a[CLI.ULTIMO_LEM] || '');
+  var lembreteB = b[CLI.ULTIMO_LEM] instanceof Date ? dataVisitaMesclagem_(b[CLI.ULTIMO_LEM]) : String(b[CLI.ULTIMO_LEM] || '');
+  if (lembreteB > lembreteA) {
+    perfil[CLI.ULTIMO_LEM] = lembreteB;
+    campos[CLI.ULTIMO_LEM] = 'Último lembrete';
+  }
+
+  perfil[CLI.TOTAL] = (Number(a[CLI.TOTAL]) || 0) + (Number(b[CLI.TOTAL]) || 0);
+  if (perfil[CLI.TOTAL] !== (Number(a[CLI.TOTAL]) || 0)) campos[CLI.TOTAL] = 'Total de agendamentos';
+  if (dataVisitaMesclagem_(b[CLI.ULTIMO_AG]) > dataVisitaMesclagem_(a[CLI.ULTIMO_AG])) {
+    perfil[CLI.ULTIMO_AG] = dataVisitaMesclagem_(b[CLI.ULTIMO_AG]);
+    campos[CLI.ULTIMO_AG] = 'Último agendamento';
+  }
+  var alteracoes = [], vinculos = {};
+  for (var v of MESCLAGEM_VINCULOS) {
+    var rows = linhasExistentes_(v.aba);
+    if (rows.length > 1 && rows[0][v.coluna] !== 'ClienteID') return respostaErro_('estrutura_vinculos_incompativel');
+    vinculos[v.aba] = 0;
+    for (var j = 1; j < rows.length; j++) {
+      var r = rows[j], id = r[v.coluna];
+      if (id !== duplicadoId) continue;
+      vinculos[v.aba]++;
+      alteracoes.push({ aba:v.aba, coluna:v.coluna, index:j, row:r });
+    }
+  }
+  return {
+    success:true, principal:principal, duplicado:duplicado, perfil:perfil, campos:campos,
+    colunaArquivo:colunaArquivo, vinculos:vinculos, alteracoes:alteracoes,
+  };
+}
+
+function assinaturaMesclagem_(op, plano) {
+  var dados = JSON.stringify([op, plano.principal, plano.duplicado, plano.perfil, plano.campos, plano.alteracoes]);
+  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(dados, getSecret_(PROP.ADMIN_KEY)));
+}
+
+function actionClienteMesclagemPrevia_(b) {
+  var plano = planoMesclagem_(String(b.principalId || ''), String(b.duplicadoId || ''));
+  if (!plano.success) return plano;
+  var op = Utilities.getUuid();
+  return {
+    success:true, operacaoId:op, assinatura:assinaturaMesclagem_(op, plano),
+    principal:perfilMesclagem_(plano.principal.row), duplicado:perfilMesclagem_(plano.duplicado.row),
+    resultado:perfilMesclagem_(plano.perfil), vinculos:plano.vinculos,
+    camposAlterados:Object.values(plano.campos),
+  };
+}
+
+function linhaCellsMesclagem_(valores) {
+  return { values:valores.map(function(v) {
+    if (typeof v === 'number') return { userEnteredValue:{ numberValue:v } };
+    return { userEnteredValue:{ stringValue:String(v == null ? '' : v) } };
+  }) };
+}
+
+function celulaMesclagem_(sheetId, rowIndex, columnIndex, valor) {
+  return { updateCells:{
+    start:{ sheetId:sheetId, rowIndex:rowIndex, columnIndex:columnIndex },
+    rows:[linhaCellsMesclagem_([valor])], fields:'userEnteredValue',
+  } };
+}
+
+function actionClienteMesclagemConfirmar_(b) {
+  var op = String(b.operacaoId || ''), principalId = String(b.principalId || ''), duplicadoId = String(b.duplicadoId || '');
+  if (b.confirmado !== true || !/^[0-9a-f-]{36}$/i.test(op) || typeof b.assinatura !== 'string')
+    return respostaErro_('revisao_obrigatoria');
+  var anterior = linhasExistentes_(MESCLAGENS_ABA).slice(1).find(function(r){ return r[0] === op; });
+  if (anterior) {
+    if (anterior[3] !== principalId || anterior[4] !== duplicadoId) return respostaErro_('operacao_incompativel');
+    return { success:true, registro:registroMesclagem_(anterior) };
+  }
+  var plano = planoMesclagem_(principalId, duplicadoId);
+  if (!plano.success) return plano;
+  if (!timingSafeEqual_(b.assinatura, assinaturaMesclagem_(op, plano))) return respostaErro_('previa_desatualizada');
+  if (typeof Sheets === 'undefined') return respostaErro_('mesclagem_indisponivel');
+
+  var ss = ss_(), sh = ss.getSheetByName(SHEETS.CLIENTES), clienteSheetId = sh.getSheetId();
+  var requests = [];
+  if (sh.getMaxColumns() <= CLI.MESCLADO) requests.push({ appendDimension:{ sheetId:clienteSheetId, dimension:'COLUMNS', length:CLI.MESCLADO + 1 - sh.getMaxColumns() } });
+  if (!plano.colunaArquivo) requests.push(celulaMesclagem_(clienteSheetId, 0, CLI.MESCLADO, 'MescladoPara'));
+  Object.keys(plano.campos).forEach(function(col) {
+    requests.push(celulaMesclagem_(clienteSheetId, plano.principal.index, Number(col), plano.perfil[col]));
+  });
+  var idsAbas = {};
+  plano.alteracoes.forEach(function(v) {
+    if (idsAbas[v.aba] == null) idsAbas[v.aba] = ss.getSheetByName(v.aba).getSheetId();
+    requests.push(celulaMesclagem_(idsAbas[v.aba], v.index, v.coluna, principalId));
+  });
+  requests.push(celulaMesclagem_(clienteSheetId, plano.duplicado.index, CLI.MESCLADO, principalId));
+
+  // O ID único também barra a repetição do lote no Sheets após uma resposta perdida.
+  var marcador = 'AQ_Mesclagem_' + duplicadoId.replace('-', '_');
+  requests.push({ addNamedRange:{ namedRange:{
+    namedRangeId:marcador, name:marcador,
+    range:{ sheetId:clienteSheetId, startRowIndex:plano.duplicado.index, endRowIndex:plano.duplicado.index + 1,
+      startColumnIndex:CLI.MESCLADO, endColumnIndex:CLI.MESCLADO + 1 },
+  } } });
+
+  var auditoria = ss.getSheetByName(MESCLAGENS_ABA);
+  if (auditoria && JSON.stringify(linhasExistentes_(MESCLAGENS_ABA)[0]) !== JSON.stringify(MESCLAGENS_CAB))
+    return respostaErro_('estrutura_auditoria_incompativel');
+  var auditId = auditoria ? auditoria.getSheetId() : 1;
+  var logs = [];
+  if (!auditoria) {
+    var ids = new Set(ss.getSheets().map(function(sheet){ return sheet.getSheetId(); }));
+    while (ids.has(auditId)) auditId++;
+    requests.push({ addSheet:{ properties:{ sheetId:auditId, title:MESCLAGENS_ABA } } });
+    logs.push(linhaCellsMesclagem_(MESCLAGENS_CAB));
+  }
+  var registro = [op, nowISO_(), 'admin', principalId, duplicadoId, JSON.stringify(plano.vinculos), JSON.stringify(Object.values(plano.campos))];
+  logs.push(linhaCellsMesclagem_(registro));
+  requests.push({ appendCells:{ sheetId:auditId, rows:logs, fields:'userEnteredValue' } });
+  try {
+    Sheets.Spreadsheets.batchUpdate({ requests:requests }, ss.getId());
+  } catch (e) {
+    // A resposta pode se perder após o commit. A UI reapresenta a mesma confirmação.
+    return respostaErro_('resultado_mesclagem_incerto');
+  }
+  return { success:true, registro:registroMesclagem_(registro) };
+}
+
+function actionClienteComandas_(b) {
+  var id = String(b.clienteId || '');
+  if (!id || !linhasExistentes_(SHEETS.CLIENTES).slice(1).some(function(r){ return clienteAtivo_(r) && r[CLI.ID] === id; }))
+    return respostaErro_('cadastro_indisponivel');
+  var comandas = linhasExistentes_(SHEETS.COMANDAS).slice(1).filter(function(r){ return r[CM.CLI_ID] === id; })
+    .reverse().map(function(r){
+      return { id:r[CM.ID], caixaId:r[CM.CAIXA], status:r[CM.STATUS], total:Number(r[CM.TOTAL]) || 0, abertaEm:r[CM.ABERTA] };
+    });
+  return { success:true, comandas:comandas };
+}
+
+function actionClienteHistorico_(b) {
+  var id = String(b.clienteId || '');
+  if (!id || !linhasExistentes_(SHEETS.CLIENTES).slice(1).some(function(r){ return clienteAtivo_(r) && r[CLI.ID] === id; }))
+    return respostaErro_('cadastro_indisponivel');
+  var historico = linhasExistentes_(SHEETS.AGENDAMENTOS).slice(1).filter(function(a) {
+    return a[AG.CLI_ID] === id && (a[AG.STATUS] === STATUS.REALIZADO || a[AG.STATUS] === STATUS.FALTOU);
+  }).sort(function(a,b) {
+    return (dataVisitaMesclagem_(b[AG.DATA]) + b[AG.HORA]).localeCompare(dataVisitaMesclagem_(a[AG.DATA]) + a[AG.HORA]);
+  }).map(function(a) {
+    return { data:dataVisitaMesclagem_(a[AG.DATA]), servico:a[AG.SERV], preco:Number(a[AG.PRECO]) || 0, status:a[AG.STATUS] };
+  });
+  return { success:true, historico:historico };
 }
 
 // ─── ATUALIZAR PERFIL DO CLIENTE (R2 estendido / Fatia A) ───────────────────
@@ -885,21 +1159,26 @@ function actionAgendamento_(b) {
     if (emBloqueio) return { success:false, error:'Esse horário está bloqueado (folga/feriado). Escolha outro.' };
   }
 
-  var cli = upsertCliente_(nome, tel, data, b.nascimento, b.clienteID, b.intervaloDias, b.email, serializarDependentes_(b.dependentes), b.foto);
   var id = gerarIdAgendamento_();
   var abrev = formatarNomeAbrev_(nome);
   var barbeiro = sanitizar_(String(b.barbeiro || '').trim()); // profissional escolhido (col N)
   var para = sanitizar_(String(b.para || '').trim()).slice(0,60); // dependente (col O), vazio = titular
   var ag = { id:id, data:data, horario:horario, servico:servico, duracao:duracao, preco:preco };
-  var clienteObj = findClienteByTel_(tel);
-  var exigeSinal = ehAdminManual ? false : deveExigirSinal_(clienteObj ? clienteObj.obj : null, ag);
-
-  var statusInicial = exigeSinal ? STATUS.AGUARDANDO : STATUS.CONFIRMADO;
-  var sinalStatus = exigeSinal ? 'pendente' : '';
-  sheet_(SHEETS.AGENDAMENTOS).appendRow([
-    id, sanitizar_(nome), sanitizar_(abrev), tel, cli.id, sanitizar_(servico),
-    duracao, data, horario, preco, statusInicial, nowISO_(), sinalStatus, barbeiro, para, observacao,
-  ]);
+  var gravacao = comLockOperacao_(function() {
+    var atual = findClienteByTel_(tel);
+    if (atual && ehBloqueado_(atual.obj)) return respostaErro_('cliente_bloqueado');
+    var cli = upsertCliente_(nome, tel, data, b.nascimento, b.intervaloDias, b.email, serializarDependentes_(b.dependentes), b.foto);
+    var clienteObj = findClienteByTel_(tel);
+    var exigeSinal = !ehAdminManual && deveExigirSinal_(clienteObj ? clienteObj.obj : null, ag);
+    sheet_(SHEETS.AGENDAMENTOS).appendRow([
+      id, sanitizar_(nome), sanitizar_(abrev), tel, cli.id, sanitizar_(servico),
+      duracao, data, horario, preco, exigeSinal ? STATUS.AGUARDANDO : STATUS.CONFIRMADO,
+      nowISO_(), exigeSinal ? 'pendente' : '', barbeiro, para, observacao,
+    ]);
+    return { success:true, cli:cli, exigeSinal:exigeSinal };
+  });
+  if (!gravacao.success) return gravacao;
+  var cli = gravacao.cli, exigeSinal = gravacao.exigeSinal;
 
   if (exigeSinal) {
     var pct = parseInt(getSecret_(PROP.COBRANCA_PERCENTUAL) || '30', 10);
@@ -1044,7 +1323,7 @@ function respostaComparecimento_(clienteId, status, alterado) {
 
 function comLockOperacao_(fn) {
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) return { success:false, error:'Operação em andamento. Tente novamente.' };
+  if (!lock.tryLock(10000)) return { success:false, code:'ocupado', error:'Operação em andamento. Tente novamente.' };
   try {
     return fn();
   } finally {
@@ -1107,14 +1386,19 @@ function actionReagendarComLock_(b) {
 
 // anti-spam: grava UltimoLembrete (col I) — NUNCA UltimoAgendamento (col E)
 function actionEnviarLembrete_(b) {
-  var r = b.clienteId ? findRow_(SHEETS.CLIENTES, CLI.ID, b.clienteId) : findClienteByTel_(telLimpo_(b.tel));
-  if (!r) return { success:false, error:'Cliente não encontrado' };
-  setCell_(SHEETS.CLIENTES, r.rowIndex, CLI.ULTIMO_LEM, hojeISO_() + '_manual');
+  var registro = comLockOperacao_(function() {
+    var r = b.clienteId ? findRow_(SHEETS.CLIENTES, CLI.ID, b.clienteId) : findClienteByTel_(telLimpo_(b.tel));
+    if (!r) return { success:false, error:'Cliente não encontrado' };
+    var marca = hojeISO_() + '_manual';
+    setCell_(SHEETS.CLIENTES, r.rowIndex, CLI.ULTIMO_LEM, marca);
+    return { success:true, cliente:r.obj, marca:marca };
+  });
+  if (!registro.success) return registro;
   // A3: o botão do painel realmente envia (antes só gravava UltimoLembrete e o toast
   // dizia "WhatsApp ✓" sem enviar nada). No-op seguro se a Meta não estiver configurada.
   var siteUrl = getSecret_('SITE_URL') || '';
-  var enviado = enviarWhatsApp_(r.obj[CLI.TEL], 'Olá ' + formatarNomeAbrev_(r.obj[CLI.NOME]) + '! 💈 Sentimos sua falta na AQUINO. Que tal agendar seu próximo horário?' + (siteUrl ? ('\n' + siteUrl) : ''));
-  return { success:true, clienteID:r.obj[CLI.ID], enviado: !!enviado, ultimoLembrete: hojeISO_() + '_manual' };
+  var enviado = enviarWhatsApp_(registro.cliente[CLI.TEL], 'Olá ' + formatarNomeAbrev_(registro.cliente[CLI.NOME]) + '! 💈 Sentimos sua falta na AQUINO. Que tal agendar seu próximo horário?' + (siteUrl ? ('\n' + siteUrl) : ''));
+  return { success:true, clienteID:registro.cliente[CLI.ID], enviado:!!enviado, ultimoLembrete:registro.marca };
 }
 
 function actionEnviarSinal_(b) {
@@ -1173,11 +1457,10 @@ function importarClientes_(b) {
   var lista = Array.isArray(b.clientes) ? b.clientes : [];
   if (!lista.length) return { success:false, error:'lista_vazia' };
   var MAX = 500; if (lista.length > MAX) lista = lista.slice(0, MAX);
-  var rows = getClientes_();
-  var idx = {}, maxId = 0;
+  var rows = getRowsData_(SHEETS.CLIENTES);
+  var idx = {}, maxId = maiorClienteId_(rows);
   for (var i = 0; i < rows.length; i++) {
-    idx[telLimpo_(rows[i][CLI.TEL])] = { rowIndex: i + 2, obj: rows[i] };
-    var n = parseInt(String(rows[i][CLI.ID]).replace('CLI-', ''), 10) || 0; if (n > maxId) maxId = n;
+    if (clienteAtivo_(rows[i])) idx[telLimpo_(rows[i][CLI.TEL])] = { rowIndex: i + 2, obj: rows[i] };
   }
   var novos = 0, atualizados = 0, ignorados = 0;
   for (var j = 0; j < lista.length; j++) {
@@ -1196,7 +1479,7 @@ function importarClientes_(b) {
       atualizados++;
     } else {
       maxId++;
-      var id = 'CLI-' + ('00' + maxId).slice(-3);
+      var id = 'CLI-' + String(maxId).padStart(3, '0');
       sheet_(SHEETS.CLIENTES).appendRow([
         id, tel, nome, sanitizar_(formatarNomeAbrev_(nome)), '', 0, validarIntervalo_(null), sanitizar_(nasc), '',
         (email && validarEmail_(email)) ? email : '', '', '',
@@ -1306,6 +1589,7 @@ function actionComandaCriar_(b) {
   var c = caixaAberto_(); if (!c) return { success:false, error:'Abra o caixa antes de criar comandas' };
   var id = 'CM-' + nowCompact_();
   var clienteId = String(b.clienteId||'');
+  if (clienteId && !findRow_(SHEETS.CLIENTES, CLI.ID, clienteId)) return respostaErro_('cadastro_indisponivel');
   var nome = sanitizar_(String(b.nome||'Cliente').trim()).slice(0,60) || 'Cliente';
   var tel = telLimpo_(b.telefone || b.tel);
   if (!clienteId && tel) { var rc = findClienteByTel_(tel); if (rc) { clienteId = rc.obj[CLI.ID]; if (rc.obj[CLI.NOME]) nome = rc.obj[CLI.NOME]; } }
@@ -2084,8 +2368,14 @@ function fluxoConfirmarCancelamento_(from, texto, estado) {
 function fluxoNPS_(from, texto, estado) {
   var nota = parseInt(texto, 10);
   if (isNaN(nota) || nota < 1 || nota > 5) return enviarWhatsApp_(from, 'Avalie de 1 a 5, por favor ⭐');
-  var cli = findClienteByTel_(from);
-  sheet_(SHEETS.FEEDBACKS).appendRow([ now_(), cli ? cli.obj[CLI.ID] : '', from, estado.agId || '', nota, '' ]);
+  var gravado = comLockOperacao_(function() {
+    var ag = estado.agId && findRow_(SHEETS.AGENDAMENTOS, AG.ID, estado.agId);
+    var cli = findClienteByTel_(from);
+    var id = (ag && ag.obj[AG.CLI_ID]) || (cli && cli.obj[CLI.ID]) || '';
+    sheet_(SHEETS.FEEDBACKS).appendRow([ now_(), id, from, estado.agId || '', nota, '' ]);
+    return { success:true };
+  });
+  if (!gravado.success) return enviarWhatsApp_(from, 'Não consegui registrar a nota agora. Tente novamente em instantes.');
   limparEstado_(from);
   if (nota >= 4) {
     // 4+ estrelas → encaminha para a avaliação no Google (ideia do BarberMeta). O link é o
@@ -2326,12 +2616,19 @@ function verificarLembrete5Dias() {
 }
 
 // Todo dia 10h: reativação de inativos + aniversário (UltimoLembrete anti-spam)
+function registrarUltimoLembrete_(id, anterior, marca) {
+  return comLockOperacao_(function() {
+    var atual = findRow_(SHEETS.CLIENTES, CLI.ID, id);
+    if (atual && String(atual.obj[CLI.ULTIMO_LEM] || '') === String(anterior || ''))
+      setCell_(SHEETS.CLIENTES, atual.rowIndex, CLI.ULTIMO_LEM, marca);
+  });
+}
+
 function verificarReativacao() {
   var hoje = hojeISO_();
   var usaTemplate = getSecret_(PROP.TEMPLATES_ATIVOS) === '1';
-  getClientes_().forEach(function(c, idx) {
+  getClientes_().forEach(function(c) {
     if (optOut_(c[CLI.TEL])) return; // respeita opt-out (promocional)
-    var rowIndex = idx + 2;
     // aniversário (col Nascimento DD/MM/AAAA)
     var nasc = String(c[CLI.NASC] || '');
     var ddmm = nasc.split('/').slice(0,2).join('/');
@@ -2339,7 +2636,7 @@ function verificarReativacao() {
     if (ddmm && ddmm === hojeBR && c[CLI.ULTIMO_LEM] !== (hoje + '_aniv')) {
       if (usaTemplate) enviarWhatsAppTemplate_(c[CLI.TEL], 'aniversario', [c[CLI.NOME], linkAgendamento_()]);
       else enviarWhatsApp_(c[CLI.TEL], '🎂 Feliz aniversário, ' + c[CLI.NOME] + '! Use ANIV10 p/ 10% de desconto. ' + linkAgendamento_());
-      setCell_(SHEETS.CLIENTES, rowIndex, CLI.ULTIMO_LEM, hoje + '_aniv');
+      registrarUltimoLembrete_(c[CLI.ID], c[CLI.ULTIMO_LEM], hoje + '_aniv');
       return;
     }
     // aniversário de DEPENDENTE (filho) — felicita no WhatsApp do responsável.
@@ -2352,7 +2649,7 @@ function verificarReativacao() {
       if (dddmm && dddmm === hojeBR && c[CLI.ULTIMO_LEM] !== marca) {
         var primeiroDep = String(deps[di].nome).split(/\s+/)[0];
         enviarWhatsApp_(c[CLI.TEL], '🎂 Hoje é aniversário do(a) ' + primeiroDep + '! Que tal comemorar com um corte caprichado? ' + linkAgendamento_());
-        setCell_(SHEETS.CLIENTES, rowIndex, CLI.ULTIMO_LEM, marca);
+        registrarUltimoLembrete_(c[CLI.ID], c[CLI.ULTIMO_LEM], marca);
         return;
       }
     }
@@ -2364,7 +2661,7 @@ function verificarReativacao() {
       if (usaTemplate) enviarWhatsAppTemplate_(c[CLI.TEL], 'reativacao_cliente', [c[CLI.NOME], String(dias), linkAgendamento_()]);
       else enviarWhatsApp_(c[CLI.TEL], 'Olá, ' + c[CLI.NOME] + '! Já faz ' + dias + ' dias desde o último corte. Que tal renovar o visual? 💈 ' + linkAgendamento_());
       registrarSugestaoEnviada_(c[CLI.TEL]);
-      setCell_(SHEETS.CLIENTES, rowIndex, CLI.ULTIMO_LEM, hoje + '_reativ'); // col I — nunca col E
+      registrarUltimoLembrete_(c[CLI.ID], c[CLI.ULTIMO_LEM], hoje + '_reativ');
       registrarMetrica_('reativacao_enviada', 1, { clienteID:c[CLI.ID], diasInativo:dias });
     }
   });
@@ -2583,6 +2880,10 @@ function notificarDonoNovoAgendamento_(nome, servico, data, horario, para) {
 
 // ─── FILA DE ESPERA INTELIGENTE (SEÇÃO 33) ─────────────────────────────────
 function actionRegistrarFila_(b) {
+  return comLockOperacao_(function(){ return registrarFilaComCliente_(b); });
+}
+
+function registrarFilaComCliente_(b) {
   var tel = telLimpo_(b.telefone || b.tel);
   var data = b.dataDesejada || b.data, hora = b.horarioDesejado || b.horario;
   var servico = (b.servico && typeof b.servico === 'object') ? b.servico.nome : b.servico;
@@ -2850,7 +3151,7 @@ function sincronizarServicos_(servicos) {
 function nextServicoId_(servicos) { return servicos.reduce(function(m,s){ return Math.max(m, s.id||0); }, 0) + 1; }
 
 // ─── CLIENTES ────────────────────────────────────────────────────────────────
-function upsertCliente_(nome, tel, dataAg, nascimento, clienteIDHint, intervaloHint, email, dependentesJSON, foto) {
+function upsertCliente_(nome, tel, dataAg, nascimento, intervaloHint, email, dependentesJSON, foto) {
   var r = findClienteByTel_(tel);
   var intervalo = validarIntervalo_(intervaloHint);
   if (r) {
@@ -2861,7 +3162,7 @@ function upsertCliente_(nome, tel, dataAg, nascimento, clienteIDHint, intervaloH
     if (foto) setCell_(SHEETS.CLIENTES, r.rowIndex, CLI.FOTO, foto); // atualiza foto se enviada
     return { id: r.obj[CLI.ID], novo:false, total:novoTotal };
   }
-  var id = (clienteIDHint && /^CLI-\d+$/.test(clienteIDHint)) ? clienteIDHint : gerarClienteId_();
+  var id = gerarClienteId_();
   sheet_(SHEETS.CLIENTES).appendRow([
     id, tel, sanitizar_(nome), sanitizar_(formatarNomeAbrev_(nome)), dataAg, 1, intervalo, sanitizar_(nascimento||''), '',
     (email && validarEmail_(email)) ? email : '', dependentesJSON || '', String(foto||''),
@@ -2896,7 +3197,27 @@ function dadosMarcos_(agendamentos) {
     if (c[CM.STATUS] === 'fechada' && c[CM.CUPOM_MARCO])
       usados[c[CM.CLI_ID] + ':' + c[CM.CUPOM_MARCO]] = true;
   });
-  return { visitas:visitas, usados:usados, cupons:cuponsComResgates_(comandas), hoje:hojeISO_(), props:props_().getProperties() };
+  return { visitas:visitas, usados:usados, cupons:cuponsComResgates_(comandas), hoje:hojeISO_(), props:marcadoresMarcos_() };
+}
+
+function marcadoresMarcos_() {
+  // Propaga o estado de revisão só na leitura. As propriedades legadas permanecem intactas.
+  var marcadores = props_().getProperties(), destinos = new Map();
+  getRowsData_(SHEETS.CLIENTES).forEach(function(c) {
+    if (c[CLI.ID] && c[CLI.MESCLADO]) destinos.set(c[CLI.ID], c[CLI.MESCLADO]);
+  });
+  destinos.forEach(function(_, origem) {
+    var id = origem, vistos = new Set();
+    while (destinos.has(id)) {
+      if (vistos.has(id)) return;
+      vistos.add(id);
+      id = destinos.get(id);
+    }
+    Object.keys(MARCOS_FIDELIDADE).forEach(function(marco) {
+      if (marcadores['done_marco_' + origem + '_' + marco] === '1') marcadores['done_marco_' + id + '_' + marco] = '1';
+    });
+  });
+  return marcadores;
 }
 
 function cuponsComResgates_(comandas) {
@@ -2940,9 +3261,9 @@ function ehCupomMarco_(codigo) {
 }
 
 function findClienteByTel_(tel) {
-  var rows = getClientes_();
+  var rows = getRowsData_(SHEETS.CLIENTES);
   var q = telLimpo_(tel); // B5: normaliza a busca (aceita com/sem 55)
-  for (var i=0;i<rows.length;i++){ if (telLimpo_(rows[i][CLI.TEL])===q) return { rowIndex:i+2, obj:rows[i] }; }
+  for (var i=0;i<rows.length;i++){ if (clienteAtivo_(rows[i]) && telLimpo_(rows[i][CLI.TEL])===q) return { rowIndex:i+2, obj:rows[i] }; }
   return null;
 }
 // B5 (OPCIONAL — rodar 1× no editor após publicar): normaliza para o formato com 55 os
@@ -2957,13 +3278,14 @@ function migrarTelefones55_() {
   Logger.log('migrarTelefones55_: ' + JSON.stringify(out));
   return out;
 }
+function maiorClienteId_(rows) {
+  return rows.reduce(function(max, c) {
+    return Math.max(max, Number(String(c[CLI.ID]).replace(/^CLI-/,'') || 0) || 0,
+      Number(String(c[CLI.MESCLADO]).replace(/^CLI-/,'') || 0) || 0);
+  }, 0);
+}
 function gerarClienteId_() {
-  var lock = LockService.getScriptLock(); lock.tryLock(5000);
-  try {
-    var rows = getClientes_();
-    var max = rows.reduce(function(m,c){ var n = parseInt(String(c[CLI.ID]).replace('CLI-',''),10)||0; return Math.max(m,n); }, 0);
-    return 'CLI-' + ('00' + (max+1)).slice(-3);
-  } finally { lock.releaseLock(); }
+  return 'CLI-' + String(maiorClienteId_(getRowsData_(SHEETS.CLIENTES)) + 1).padStart(3, '0');
 }
 function validarIntervalo_(v) { var n = parseInt(v,10); if (isNaN(n)) return 15; return Math.min(365, Math.max(1, n)); } // 1–365
 function formatarNomeAbrev_(nome) {
@@ -3011,11 +3333,11 @@ function sheet_(name) { var sh = ss_().getSheetByName(name); if (!sh) { sh = ss_
 function keyOf_(name) { for (var k in SHEETS) if (SHEETS[k]===name) return k; return null; }
 function getRowsRaw_(name) { return sheet_(name).getDataRange().getValues(); }
 function getRowsData_(name) { var v = getRowsRaw_(name); return v.length<2 ? [] : v.slice(1); }
-function getClientes_()     { return getRowsData_(SHEETS.CLIENTES); }
+function getClientes_()     { return getRowsData_(SHEETS.CLIENTES).filter(clienteAtivo_); }
 function getAgendamentos_() { return getRowsData_(SHEETS.AGENDAMENTOS); }
 function findRow_(name, colIdx, value) {
   var rows = getRowsData_(name);
-  for (var i=0;i<rows.length;i++){ if (String(rows[i][colIdx])===String(value)) return { rowIndex:i+2, obj:rows[i] }; }
+  for (var i=0;i<rows.length;i++){ if ((name !== SHEETS.CLIENTES || clienteAtivo_(rows[i])) && String(rows[i][colIdx])===String(value)) return { rowIndex:i+2, obj:rows[i] }; }
   return null;
 }
 function setCell_(name, rowIndex, colIdx, value) { sheet_(name).getRange(rowIndex, colIdx+1).setValue(value); }
@@ -3130,7 +3452,7 @@ function repararContagens() {
 
   for (var i = 1; i < dados.length; i++) {
     var row = dados[i];
-    if (!row[CLI.ID]) continue; // pula linhas vazias
+    if (!clienteAtivo_(row)) continue;
 
     var cid = row[CLI.ID];
     var tel = telLimpo_(row[CLI.TEL]);

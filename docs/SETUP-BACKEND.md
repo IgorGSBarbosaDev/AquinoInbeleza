@@ -6,7 +6,8 @@ sistema de agendamento.
 ## Estrutura
 - **Schemas EXATOS** (PARTE 6.9/6.10):
   - Clientes: ClienteID · Telefone · Nome · NomeAbreviado · UltimoAgendamento ·
-    TotalAgendamentos · IntervaloDias · Nascimento · UltimoLembrete
+    TotalAgendamentos · IntervaloDias · Nascimento · UltimoLembrete · Email · Dependentes ·
+    Foto · Bloqueado · Pontos · MescladoPara
   - Agendamentos: ID · Nome · NomeAbreviado · Telefone · ClienteID · Servico ·
     Duracao · Data · Horario · Preco · Status · CriadoEm
   - Financeiro: Data · Tipo · Categoria · Descricao · Valor · Profissional ·
@@ -100,6 +101,59 @@ esse fuso na planilha para manter as datas de calendário consistentes.
      reduzido. Sem essas chaves, só existe o perfil admin (comportamento idêntico ao anterior).
 6. Implantar → App da Web → Executar como **Eu** · Acesso **Qualquer pessoa** →
    copie a URL `/exec` para `VITE_GAS_URL`. `VITE_SITE_TOKEN` = `SITE_TOKEN`.
+
+## Revisão de cadastros duplicados (AQ-V2-17)
+
+Em **Clientes → Revisar duplicatas**, um administrador pode partir de uma coincidência
+de telefone, e-mail ou nome normalizado, ou selecionar manualmente os dois cadastros.
+A prévia compara os valores e apresenta os vínculos a migrar. A gravação exige a
+confirmação da identidade e usa a prévia assinada pelo backend. Se os dados revisados
+mudarem, gere uma nova prévia.
+
+- O cadastro principal conserva seu ID e seus campos preenchidos. Campos vazios do
+  perfil recebem os valores disponíveis no duplicado. O resultado reúne os dependentes,
+  soma os saldos de pontos e contadores existentes, conserva o bloqueio mais restritivo
+  e adota as datas mais recentes de agendamento e lembrete entre os cadastros.
+- Os vínculos explícitos ao ID duplicado passam para o ID principal em Agendamentos,
+  Comandas, FilaEspera, Feedbacks e Pontos. Os registros conservam seus IDs e contatos.
+  Financeiro e Caixa já referenciam agendamentos e comandas pelos respectivos IDs.
+  Registros sem ID de cliente permanecem disponíveis nas origens para revisão individual.
+- As evidências de comparecimento e os cupons já usados permanecem nas linhas
+  originais de agenda e comanda. Marcadores de emissão legada dos cadastros
+  arquivados também mantêm o marco em revisão na ficha principal.
+- O duplicado fica na própria aba Clientes com a coluna O `MescladoPara` preenchida.
+  A lista ativa e a busca por telefone pulam essa linha. Telefones históricos permanecem
+  nas reservas originais e um número diferente do principal não vira um meio de acessar
+  o perfil consolidado pelo portal. A ficha administrativa mostra o histórico completo
+  de visitas e as comandas vinculadas.
+
+### Configuração e recuperação
+
+Para homologar a gravação, use um Apps Script ligado a uma **cópia isolada com dados
+fictícios**. Adicione o [serviço avançado Google Sheets](https://developers.google.com/apps-script/advanced/sheets)
+com o identificador `Sheets`. A coluna de arquivamento e a aba `MesclagensClientes`
+são preparadas pelo primeiro lote confirmado, quando necessário. Evite edições manuais
+na estrutura da cópia durante a operação. `setupSheets()` limpa abas existentes.
+
+O [lote atômico do Sheets](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/batchUpdate)
+grava os vínculos, os campos reconciliados, o arquivamento e a auditoria juntos.
+O intervalo nomeado `AQ_Mesclagem_CLI_…` impede que o mesmo cadastro seja arquivado
+outra vez pelo lote. A auditoria registra a operação, horário, perfil autenticado, IDs,
+contagens e nomes dos campos atualizados. O perfil é `admin` porque o painel usa uma
+chave compartilhada, sem identificação individual do operador.
+
+Se a confirmação perder a resposta, use **Verificar e tentar novamente**. Ela reenvia
+a mesma operação. Um lote aplicado devolve o recibo existente, e um lote rejeitado pode
+ser aplicado novamente se a prévia ainda for válida. O registro recente no painel e a aba
+`MesclagensClientes` permitem consultar o resultado após recarregar. Para investigar
+uma confirmação equivocada, compare uma cópia anterior à mesclagem com a auditoria,
+confira as alterações posteriores e preserve os registros adicionados após a operação.
+
+O ensaio local usa somente memória e simula falhas antes da gravação e após o commit.
+
+```bash
+node --test tests/cliente-mesclagem.test.mjs
+```
 
 ## Implementado x Pendente (espelha PARTE 19 do master)
 - ✅ Implementado aqui (núcleo + bot completo):
