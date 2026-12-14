@@ -5,6 +5,7 @@ import "./loyalty-page.css";
 import "./crm-page.css";
 import "./system-page.css";
 import "./business-pages.css";
+import FlyerPage from "./FlyerPage.jsx";
 import {
   Card as ShadcnCard,
   CardAction as ShadcnCardAction,
@@ -1032,6 +1033,7 @@ const Ico = ({ n, size=14, color }) => {
     calendar: <><rect x={3} y={4} width={15} height={14} rx={2} stroke={c} strokeWidth="1.4" fill="none"/><path d="M16 2v4M8 2v4M3 9h15" stroke={c} strokeWidth="1.4" strokeLinecap="round"/></>,
     clients:  <><circle cx={9} cy={7} r={3} stroke={c} strokeWidth="1.4" fill="none"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" stroke={c} strokeWidth="1.4" fill="none" strokeLinecap="round"/><circle cx={17} cy={7} r={2.5} stroke={c} strokeWidth="1.4" fill="none"/><path d="M19.5 20c0-2.5-1.8-4.5-4-5" stroke={c} strokeWidth="1.4" fill="none" strokeLinecap="round"/></>,
     crm:      <><path d="M3 6h15M3 12h10M3 18h7" stroke={c} strokeWidth="1.4" strokeLinecap="round"/><circle cx={18} cy={16} r={3} stroke={c} strokeWidth="1.4" fill="none"/><path d="M20.5 18.5l2 2" stroke={c} strokeWidth="1.4" strokeLinecap="round"/></>,
+    image:    <><rect x={3} y={4} width={18} height={16} rx={2} stroke={c} strokeWidth="1.4" fill="none"/><circle cx={8.5} cy={9} r={1.5} fill={c}/><path d="m4 17 5-5 3 3 3-4 5 6" stroke={c} strokeWidth="1.4" fill="none" strokeLinejoin="round"/></>,
     finance:  <><circle cx={12} cy={12} r={9} stroke={c} strokeWidth="1.4" fill="none"/><path d="M12 7v1.5M12 15.5V17M9.5 10a2.5 2.5 0 0 1 5 0c0 2-5 3-5 5a2.5 2.5 0 0 0 5 0" stroke={c} strokeWidth="1.4" fill="none" strokeLinecap="round"/></>,
     loyalty:  <path d="M12 21.5L5.5 15C3.5 13 3.5 10 5.5 8a4.5 4.5 0 0 1 6.5 1.3A4.5 4.5 0 0 1 18.5 8c2 2 2 5 0 7L12 21.5z" stroke={c} strokeWidth="1.4" fill="none" strokeLinejoin="round"/>,
     waitlist: <><circle cx={12} cy={12} r={9} stroke={c} strokeWidth="1.4" fill="none"/><path d="M12 7v5l3 3" stroke={c} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></>,
@@ -1215,6 +1217,7 @@ const ADMIN_NAV = [
   ] },
   { label: "Gestão", items: [
     { id: "crm", label: "CRM", icon: "crm" },
+    { id: "flyer", label: "Artes de divulgação", icon: "image" },
     { id: "loyalty", label: "Fidelização", icon: "loyalty" },
     { id: "caixa", label: "Caixa", icon: "finance" },
     { id: "finance", label: "Financeiro", icon: "activity" },
@@ -5971,6 +5974,7 @@ function AppInner() {
       case "agenda":   return <AgendaPage agendaState={agenda} setAgendaState={setAgenda} onNew={openBooking} focusSlot={focusSlot} navigate={navigate}/>;
       case "clients":  return <ClientesPage key={clientFilter} initialFilter={clientFilter}/>;
       case "crm":      return <CRMPage/>;
+      case "flyer":    return <FlyerPage configStore={configStore} fallbackConfig={DEFAULT_CONFIG} demo={live.mode === "demo"} navigate={navigate}/>;
       case "finance":  return <FinanceiroPage/>;
       case "caixa":    return <CaixaPage/>;
       case "loyalty":   return <LoyaltyPage/>;
