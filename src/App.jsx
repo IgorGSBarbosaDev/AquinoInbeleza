@@ -675,6 +675,7 @@ const adaptDashboard = (r) => {
     status: a.status,
     valor: Number(a.preco) || 0,
     duracao: a.duracao || 45,
+    intervalo: Number(a.intervalo) || 0,
     clienteId: a.clienteId ?? null,
     sinalStatus: a.sinalStatus || "",   // v5: ''|pendente|pago|estornado
     obs: a.obs || "",
@@ -1422,6 +1423,7 @@ const SlotInfo = ({ slot }) => (
   <span className="aq-slot-info">
     <strong>{slot.nome === "—" ? slotStatus(slot)[0] : slot.nome}</strong>
     <small>{slot.servico}{slot.duracao ? ` · ${slot.duracao} min` : ""}</small>
+    {slot.intervalo > 0 && !["cancelado", "faltou"].includes(slot.status) && <small>Intervalo após atendimento: {slot.intervalo} min</small>}
     {slot.obs && <small>Obs. {slot.obs}</small>}
   </span>
 );
@@ -2192,7 +2194,7 @@ const NewAppointment = ({ onClose, time }) => {
         nome:novoForm.nome.trim(), telefone:novoForm.telefone.trim(),
         data, horario:hora, servico:{ id:sv.id }, barbeiroId,
         requestId:requestIdRef.current,
-        cotacao:{ preco:cotacao.preco, duracao:cotacao.duracao },
+        cotacao:{ preco:cotacao.preco, duracao:cotacao.duracao, intervalo:cotacao.intervalo },
       });
       if (respostaAgendamento?.success) {
         toast("Agendamento criado: " + novoForm.nome.trim() + " · " + data + " " + hora + " ✓ (recarregue p/ ver na agenda)", A.green, "check");
@@ -5803,8 +5805,8 @@ const ConfigPage = () => {
   const [serviceToDelete, setServiceToDelete] = useState(null);
   const openServiceDialog = service => {
     setServiceForm(service
-      ? { id:service.id, nome:service.nome || "", preco:String(service.preco ?? ""), duracao:String(service.duracao ?? ""), ativo:service.ativo !== false, porProfissional:service.porProfissional || {} }
-      : { id:null, nome:"", preco:"", duracao:"", ativo:true, porProfissional:{} });
+      ? { id:service.id, nome:service.nome || "", preco:String(service.preco ?? ""), duracao:String(service.duracao ?? ""), intervalo:String(service.intervalo ?? 0), ativo:service.ativo !== false, porProfissional:service.porProfissional || {} }
+      : { id:null, nome:"", preco:"", duracao:"", intervalo:"0", ativo:true, porProfissional:{} });
     setProfissionalDoServico("");
     setServiceFormError("");
     setServiceDialogOpen(true);
@@ -5812,6 +5814,7 @@ const ConfigPage = () => {
   const saveService = event => {
     event.preventDefault();
     if(!serviceForm.nome.trim()){ setServiceFormError("Informe o nome do serviço."); return; }
+    if (!Number.isInteger(Number(serviceForm.intervalo)) || Number(serviceForm.intervalo) < 0 || Number(serviceForm.intervalo) > 1440 || serviceForm.intervalo === "") { setServiceFormError("Informe um intervalo entre 0 e 1440 minutos."); return; }
     const porProfissional = {};
     for (const b of barbeiros) {
       const ajuste = serviceForm.porProfissional[b.id];
@@ -5819,10 +5822,11 @@ const ConfigPage = () => {
       const campos = {};
       if (ajuste.preco != null && ajuste.preco !== "") campos.preco = Number(ajuste.preco);
       if (ajuste.duracao != null && ajuste.duracao !== "") campos.duracao = Number(ajuste.duracao);
-      if ((campos.preco != null && (!Number.isFinite(campos.preco) || campos.preco < 0)) ||
+      if (ajuste.intervalo != null && ajuste.intervalo !== "") campos.intervalo = Number(ajuste.intervalo);
+      if ((campos.intervalo != null && (!Number.isInteger(campos.intervalo) || campos.intervalo < 0 || campos.intervalo > 1440)) || (campos.preco != null && (!Number.isFinite(campos.preco) || campos.preco < 0)) ||
           (campos.duracao != null && (!Number.isInteger(campos.duracao) || campos.duracao < 1 || campos.duracao > 1440))) {
         setProfissionalDoServico(String(b.id));
-        setServiceFormError(`Confira o preço e a duração de ${b.nome}.`);
+        setServiceFormError(`Confira o preço, a duração e o intervalo de ${b.nome}.`);
         return;
       }
       if (Object.keys(campos).length) porProfissional[b.id] = campos;
@@ -5831,12 +5835,12 @@ const ConfigPage = () => {
       const list = Array.isArray(current.servicos) ? current.servicos : [];
       if(serviceForm.id !== null) {
         return { ...current, servicos:list.map(service => service.id === serviceForm.id
-          ? { ...service, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||45, ativo:serviceForm.ativo, porProfissional }
+          ? { ...service, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||45, ativo:serviceForm.ativo, intervalo:Number(serviceForm.intervalo), porProfissional }
           : service) };
       }
       const id = Math.max(0, ...list.map(service => Number(service.id)||0)) + 1;
       return { ...current, servicos:[...list, {
-        id, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||30, ativo:serviceForm.ativo, porProfissional,
+        id, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||30, ativo:serviceForm.ativo, intervalo:Number(serviceForm.intervalo), porProfissional,
       }] };
     });
     setServiceDialogOpen(false);
@@ -6417,8 +6421,13 @@ const ConfigPage = () => {
                 onChange={event=>setServiceForm(current=>({...current,duracao:event.target.value}))}/>
             </label>
           </div>
+          <label className="aq-config-field">
+            <span>Intervalo após o serviço (min)</span>
+            <input className="aq-config-input" type="number" min="0" max="1440" step="1" value={serviceForm.intervalo} onChange={event=>setServiceForm(current=>({...current,intervalo:event.target.value}))}/>
+            <small>Tempo de preparação reservado após o atendimento.</small>
+          </label>
           <fieldset className="aq-config-professional-terms">
-            <legend>Preço e duração por profissional</legend>
+            <legend>Preço, duração e intervalo por profissional</legend>
             {barbeiros.length ? <>
               <label className="aq-config-field">
                 <span>Profissional</span>
@@ -6441,6 +6450,11 @@ const ConfigPage = () => {
                     value={serviceForm.porProfissional[profissionalDoServico]?.duracao ?? ""}
                     onChange={event => alterarAjuste("duracao", event.target.value)}/>
                   <small>Padrão {Number(serviceForm.duracao) || (serviceForm.id === null ? 30 : 45)} min</small>
+                </label>
+                <label className="aq-config-field">
+                  <span>Intervalo individual (min)</span>
+                  <input className="aq-config-input" type="number" min="0" max="1440" step="1" value={serviceForm.porProfissional[profissionalDoServico]?.intervalo ?? ""} onChange={event => alterarAjuste("intervalo", event.target.value)}/>
+                  <small>Padrão {Number(serviceForm.intervalo) || 0} min</small>
                 </label>
               </div>}
               <small>Deixe o campo em branco para usar o padrão do serviço.</small>
