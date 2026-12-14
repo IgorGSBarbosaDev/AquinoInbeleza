@@ -281,7 +281,8 @@ button.aq-notification[data-unread="true"] { border-color: color-mix(in srgb, va
   .aq-page { gap: 16px; }
   .aq-mobile-nav {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     background: var(--aq-rail);
     border-top: 1px solid var(--aq-line);
     padding: 4px 6px max(4px, env(safe-area-inset-bottom));

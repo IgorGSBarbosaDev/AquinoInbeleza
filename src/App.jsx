@@ -690,6 +690,17 @@ const adaptDashboard = (r) => {
   };
 };
 
+const adaptDashboardForProfile = r => {
+  if (r.perfil !== "barbeiro") return adaptDashboard(r);
+  // O contrato atual não associa a chave de barbeiro a um profissional. Não
+  // mantenha no estado do navegador o painel global devolvido pelo endpoint.
+  return {
+    clientes: [], agenda: [], waitlist: [],
+    financeiro: { hoje: { faturado: 0, meta: 0, servicos: 0 } },
+    _kpis: { faturadoHoje: 0, agendamentosHoje: 0, confirmados: 0, totalClientes: 0 },
+  };
+};
+
 // Contexto leve de SESSÃO: modo (demo/real), perfil, atualizar e sair.
 const LiveCtx = createContext(null);
 const useLive = () => useContext(LiveCtx) || { mode:"demo", perfil:null, permissoes:null, refresh:()=>{}, logout:()=>{} };
@@ -814,17 +825,17 @@ const AdminDialog = ({ title, onClose, children, variant = "", busy = false }) =
   );
 };
 
-const SearchModal = ({ agenda, onClose, onNavigate }) => {
+const SearchModal = ({ agenda, onClose, onNavigate, navigation, canAccess }) => {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const normalized = query.trim().toLocaleLowerCase("pt-BR").normalize("NFD").replace(/\p{Diacritic}/gu, "");
   const records = [
-    ...agenda.filter(slot => slot.nome && slot.nome !== "—").map(slot => ({
+    ...(canAccess("agenda") ? agenda.filter(slot => slot.nome && slot.nome !== "—").map(slot => ({
       id: slot.id, label: slot.nome, detail: `${slot.hora} · ${slot.servico}`, nav: "agenda", icon: "calendar",
-    })),
-    ...DB.clientes.map(client => ({ label: client.nome, detail: "Cadastro de cliente", nav: "clients", icon: "clients" })),
+    })) : []),
+    ...(canAccess("clients") ? DB.clientes.map(client => ({ label: client.nome, detail: "Cadastro de cliente", nav: "clients", icon: "clients" })) : []),
   ];
-  const pages = ADMIN_NAV.flatMap(group => group.items).map(page => ({ ...page, nav: page.id, id: null, detail: "Página do painel" }));
+  const pages = navigation.flatMap(group => group.items).map(page => ({ ...page, nav: page.id, id: null, detail: "Página do painel" }));
   const results = normalized
     ? [...records, ...pages].filter(item => `${item.label} ${item.detail}`.toLocaleLowerCase("pt-BR").normalize("NFD").replace(/\p{Diacritic}/gu, "").includes(normalized)).slice(0, 12)
     : pages.filter(page => ["dash", "agenda", "clients", "waitlist"].includes(page.nav));
@@ -1173,7 +1184,7 @@ const generateSuggestions = (agenda) => {
   return suggestions;
 };
 
-const MorningBriefing = ({ agenda, navigate }) => {
+const MorningBriefing = ({ agenda, navigate, canAccess }) => {
   const [dismissed, setDismissed] = useState([]);
   const suggestions = IPE.resolve(generateSuggestions(agenda)).filter(item => !dismissed.includes(item.id));
   const risk = agenda.find(slot => slot.status === "risco");
@@ -1193,7 +1204,7 @@ const MorningBriefing = ({ agenda, navigate }) => {
             <div><strong>{item.title}</strong><p>{item.detail}</p></div>
             <div className="aq-decision-actions">
               <button type="button" className="aq-btn aq-quiet" onClick={() => setDismissed(items => [...items, item.id])}>Ignorar</button>
-              <button type="button" className="aq-btn" onClick={() => navigate(page, id, item.tipo === "vipReativacao" ? "reativacao" : null)}>{label}</button>
+              {canAccess(page) && <button type="button" className="aq-btn" onClick={() => navigate(page, id, item.tipo === "vipReativacao" ? "reativacao" : null)}>{label}</button>}
             </div>
           </div>
         );
@@ -1203,12 +1214,12 @@ const MorningBriefing = ({ agenda, navigate }) => {
   );
 };
 
-const DailyMetrics = ({ agenda }) => {
+const DailyMetrics = ({ agenda, showRevenue }) => {
   const metrics = [
     ["Horários", agenda.length],
     ["Confirmados", agenda.filter(slot => ["confirmado", "realizado", "presenca_confirmada"].includes(slot.status)).length],
     ["Vagas", agenda.filter(slot => slot.status === "vago").length],
-    ["Faturado", moneyBRL.format(DB._kpis?.faturadoHoje ?? DB.financeiro.hoje.faturado)],
+    ...(showRevenue ? [["Faturado", moneyBRL.format(DB._kpis?.faturadoHoje ?? DB.financeiro.hoje.faturado)]] : []),
   ];
   return <dl className="aq-metrics">{metrics.map(([label, value]) =>
     <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
@@ -1237,15 +1248,63 @@ const ADMIN_NAV = [
   ] },
 ];
 
+// Menus refletem os direitos que actionDashboard_ e RBAC devolvem do servidor.
+// Telas sem permissão de leitura explícita continuam exclusivas da administração,
+// pois requireRole_ as restringe por padrão.
+const NAV_PROFILE_ACCESS = {
+  dash: ["admin", "recepcao", "barbeiro"],
+  finance: ["admin", "recepcao"],
+  config: ["admin"],
+};
+const NAV_REQUIRED_PERMISSION = {
+  finance: "verMetricas",
+  config: "editarConfig",
+};
+const PROFILE_LABEL = {
+  admin: "Administração",
+  recepcao: "Recepção",
+  barbeiro: "Barbeiro",
+};
+const canAccessNavigation = (pageId, session) => {
+  if (!ADMIN_NAV.some(group => group.items.some(item => item.id === pageId))) return false;
+  if (session?.mode === "demo") return true;
+  const profile = session?.perfil;
+  if (!Object.prototype.hasOwnProperty.call(PROFILE_LABEL, profile)) return false;
+  const allowedProfiles = NAV_PROFILE_ACCESS[pageId] || ["admin"];
+  if (!allowedProfiles.includes(profile)) return false;
+  if (pageId === "config" && session.permissoes?.editarServicos !== true) return false;
+  const permission = NAV_REQUIRED_PERMISSION[pageId];
+  return !permission || session?.permissoes?.[permission] === true;
+};
+const navigationForSession = session => ADMIN_NAV
+  .map(group => ({ ...group, items: group.items.filter(item => canAccessNavigation(item.id, session)) }))
+  .filter(group => group.items.length > 0);
+const pageFromUrl = () => new URLSearchParams(window.location.search).get("page");
+const writePageUrl = (pageId, replace = false) => {
+  const url = new URL(window.location.href);
+  if (pageId) url.searchParams.set("page", pageId);
+  else url.searchParams.delete("page");
+  if (url.href !== window.location.href) window.history[replace ? "replaceState" : "pushState"](null, "", url);
+};
+const resolveInitialNavigation = session => {
+  const available = navigationForSession(session).flatMap(group => group.items);
+  const fallback = available.find(item => item.id === "dash")?.id || available[0]?.id || null;
+  const requested = pageFromUrl();
+  if (!requested) return { active: fallback, denied: fallback ? null : "dash" };
+  return canAccessNavigation(requested, session)
+    ? { active: requested, denied: null }
+    : { active: null, denied: requested };
+};
+
 const Brand = () => (
   <div className="aq-brand"><span className="aq-brand-mark"><Ico n="cut" size={21}/></span>
     <span><strong>AQUINO</strong><small>Barbearia & Estética</small></span>
   </div>
 );
 
-const AdminNavigation = ({ active, navigate }) => (
+const AdminNavigation = ({ active, navigate, groups = ADMIN_NAV }) => (
   <nav aria-label="Seções do painel" className="aq-nav">
-    {ADMIN_NAV.map(group => (
+    {groups.map(group => (
       <div className="aq-nav-group" key={group.label}>
         <p>{group.label}</p>
         {group.items.map(item => (
@@ -1259,15 +1318,35 @@ const AdminNavigation = ({ active, navigate }) => (
   </nav>
 );
 
+const AccessDeniedPage = ({ target, profile, canReturn, onReturn }) => (
+  <div className="aq-page">
+    <div className="aq-page-head"><div><h1>Sem acesso a esta área</h1></div></div>
+    <Card>
+      <div role="alert" style={{ display:"flex", alignItems:"flex-start", gap:S.md }}>
+        <Ico n="warning" size={20} color={A.amber}/>
+        <div>
+          <strong style={{ color:A.textPri, fontSize:13 }}>Acesso não autorizado</strong>
+          <p style={{ color:A.textSec, fontSize:12, lineHeight:1.6, margin:"6px 0 0" }}>
+            O perfil {PROFILE_LABEL[profile] || "atual"} não tem permissão para abrir “{target}”.
+          </p>
+        </div>
+      </div>
+      <div style={{ marginTop:S.lg }}>
+        <Btn variant="secondary" onClick={onReturn}>{canReturn ? "Voltar para Hoje" : "Sair e voltar ao acesso"}</Btn>
+      </div>
+    </Card>
+  </div>
+);
+
 const AdminAccount = ({ mode, perfil, logout }) => (
   <div className="aq-account">
     <span className="aq-account-avatar" aria-hidden="true">A</span>
-    <span><strong>{perfil || "Aquino Admin"}</strong><small>{mode === "real" ? "Conectado" : "Modo demonstração"}</small></span>
+    <span><strong>{PROFILE_LABEL[perfil] || (mode === "demo" ? "Aquino Admin" : "Perfil sem acesso")}</strong><small>{mode === "real" ? "Conectado" : "Modo demonstração"}</small></span>
     {mode === "real" && <button className="aq-icon-btn" aria-label="Sair" type="button" onClick={logout}><Ico n="logout" size={18}/></button>}
   </div>
 );
 
-const Topbar = ({ title, onSearch, onNotifications, unread, onNew }) => (
+const Topbar = ({ title, onSearch, onNotifications, unread, onNew, canCreate = true }) => (
   <header className="aq-topbar">
     <span className="aq-topbar-title">{title}</span>
     <div className="aq-topbar-actions">
@@ -1280,20 +1359,24 @@ const Topbar = ({ title, onSearch, onNotifications, unread, onNew }) => (
       <button className="aq-icon-btn aq-bell" type="button" aria-label={unread ? `Notificações, ${unread} por ler` : "Notificações"} onClick={onNotifications}>
         <Ico n="bell" size={20}/>{unread > 0 && <span aria-hidden="true">{unread}</span>}
       </button>
-      <button className="aq-btn aq-primary aq-topbar-new" type="button" onClick={onNew}><Ico n="plus" size={18}/>Agendar</button>
+      {canCreate && <button className="aq-btn aq-primary aq-topbar-new" type="button" onClick={onNew}><Ico n="plus" size={18}/>Agendar</button>}
     </div>
   </header>
 );
 
-const MobileNav = ({ active, navigate, onNew, onMore }) => {
+const MobileNav = ({ active, navigation, navigate, onNew, onMore, canCreate, canSignOut }) => {
+  const availableIds = new Set(navigation.flatMap(group => group.items.map(item => item.id)));
   const shortcuts = [
-    { id: "dash", label: "Hoje", icon: "sun", action: () => navigate("dash") },
-    { id: "agenda", label: "Agenda", icon: "calendar", action: () => navigate("agenda") },
-    { id: "new", label: "Novo", icon: "plus", action: onNew },
-    { id: "clients", label: "Clientes", icon: "clients", action: () => navigate("clients") },
-    { id: "more", label: "Mais", icon: "more", action: onMore },
+    ...(availableIds.has("dash") ? [{ id: "dash", label: "Hoje", icon: "sun", action: () => navigate("dash") }] : []),
+    ...(availableIds.has("agenda") ? [{ id: "agenda", label: "Agenda", icon: "calendar", action: () => navigate("agenda") }] : []),
+    ...(canCreate ? [{ id: "new", label: "Novo", icon: "plus", action: onNew }] : []),
+    ...(availableIds.has("clients") ? [{ id: "clients", label: "Clientes", icon: "clients", action: () => navigate("clients") }] : []),
   ];
-  const isMore = !["dash", "agenda", "clients"].includes(active);
+  const quickIds = new Set(shortcuts.map(item => item.id));
+  const hasMore = canSignOut || navigation.some(group => group.items.some(item => !quickIds.has(item.id)));
+  if (hasMore) shortcuts.push({ id: "more", label: "Mais", icon: "more", action: onMore });
+  if (!shortcuts.length) return null;
+  const isMore = hasMore && !!active && !quickIds.has(active);
   return (
     <nav className="aq-mobile-nav" aria-label="Navegação rápida">
       {shortcuts.map(({ id, label, icon, action }) => (
@@ -1336,17 +1419,19 @@ const SlotInfo = ({ slot }) => (
   </span>
 );
 
-const AgendaDia = ({ agenda, navigate }) => (
+const AgendaDia = ({ agenda, navigate, canOpen }) => (
   <section className="aq-panel" aria-labelledby="aq-today-agenda">
     <header className="aq-section-head">
       <h2 id="aq-today-agenda">Agenda de hoje</h2>
     </header>
-    {agenda.map(slot => (
+    {agenda.map(slot => canOpen ? (
       <button type="button" key={slot.id} className="aq-preview-row" onClick={() => navigate("agenda", slot.id)}>
-        <span className="aq-slot-time">{slot.hora}</span>
-        <SlotInfo slot={slot}/>
-        <SlotStatus slot={slot}/>
+        <span className="aq-slot-time">{slot.hora}</span><SlotInfo slot={slot}/><SlotStatus slot={slot}/>
       </button>
+    ) : (
+      <div key={slot.id} className="aq-preview-row">
+        <span className="aq-slot-time">{slot.hora}</span><SlotInfo slot={slot}/><SlotStatus slot={slot}/>
+      </div>
     ))}
     {!agenda.length && <p className="aq-empty">Nenhum horário registrado hoje.</p>}
   </section>
@@ -6005,24 +6090,35 @@ const ConfigPage = () => {
 };
 
 // ─── HOME PAGE ────────────────────────────────────────────────────────────
-const HomePage = ({ agenda, navigate }) => {
+const HomePage = ({ agenda, navigate, live, canAccess }) => {
   const now = useLiveTime();
+  if (live.mode === "real" && live.perfil === "barbeiro") {
+    return (
+      <div className="aq-page">
+        <div className="aq-page-head"><div><h1>Hoje</h1><p>{formatDateBR(now)}</p></div></div>
+        <section className="aq-panel" role="status">
+          <h2>Visão individual indisponível</h2>
+          <p>O servidor ainda não vincula este perfil a uma agenda individual. Os dados de clientes e atendimentos ficam ocultos nesta sessão.</p>
+        </section>
+      </div>
+    );
+  }
   return (
     <div className="aq-page">
       <div className="aq-page-head">
         <div><h1>Hoje</h1><p>{formatDateBR(now)}</p></div>
-        <button className="aq-btn" type="button" onClick={() => navigate("agenda")}><Ico n="calendar" size={18}/>Ver agenda</button>
+        {canAccess("agenda") && <button className="aq-btn" type="button" onClick={() => navigate("agenda")}><Ico n="calendar" size={18}/>Ver agenda</button>}
       </div>
-      <DailyMetrics agenda={agenda}/>
+      <DailyMetrics agenda={agenda} showRevenue={canAccess("finance")}/>
       <div className="aq-today-layout">
-        <MorningBriefing agenda={agenda} navigate={navigate}/>
-        <AgendaDia agenda={agenda} navigate={navigate}/>
+        <MorningBriefing agenda={agenda} navigate={navigate} canAccess={canAccess}/>
+        <AgendaDia agenda={agenda} navigate={navigate} canOpen={canAccess("agenda")}/>
       </div>
-      <div className="aq-analysis">
+      {canAccess("finance") && <div className="aq-analysis">
         <h2>Indicadores do negócio</h2>
-        <div className="aq-analysis-grid"><RetencaoChart/><ScoreDistrib/><ClientesRisco/><WaitlistHome/></div>
+        <div className="aq-analysis-grid"><RetencaoChart/><ScoreDistrib/>{canAccess("clients") && <ClientesRisco/>}{canAccess("waitlist") && <WaitlistHome/>}</div>
         <MetricasReais/>
-      </div>
+      </div>}
     </div>
   );
 };
@@ -6241,45 +6337,84 @@ const LoginScreen = ({ onLogin, error }) => {
 function AppInner() {
   useStore(themeStore);
   const live = useLive();
-  const [activeNav, setActiveNav] = useState("dash");
+  const [{ active: activeNav, denied: accessDenied }, setRoute] = useState(() => resolveInitialNavigation(live));
   const [agenda, setAgenda] = useState(() => DB.agenda);
   const [focusSlot, setFocusSlot] = useState(null);
   const [clientFilter, setClientFilter] = useState("todos");
   const [overlay, setOverlay] = useState(null);
   const [bookingTime, setBookingTime] = useState("");
-  const [showOnboard, setShowOnboard] = useState(() => !isOnboarded());
+  const [showOnboard, setShowOnboard] = useState(() => canAccessNavigation("config", live) && !isOnboarded());
   const [notifications, setNotifications] = useState(() => live.mode === "demo" ? NOTIFS_DATA : []);
   const mainRef = useRef(null);
   const closeOverlay = () => setOverlay(null);
+  const navigation = navigationForSession(live);
+  const availablePages = navigation.flatMap(group => group.items);
+  const fallbackPage = availablePages.find(item => item.id === "dash")?.id || availablePages[0]?.id || null;
+  const canAccess = pageId => canAccessNavigation(pageId, live);
+  const canCreateBooking = canAccess("agenda");
 
   const navigate = (page, slotId, filter) => {
+    if (!canAccess(page)) {
+      setRoute({ active: null, denied: page });
+      setOverlay(null);
+      return;
+    }
     setFocusSlot(slotId != null ? { id: slotId } : null);
     setClientFilter(filter || "todos");
-    setActiveNav(page);
+    setRoute({ active: page, denied: null });
     setOverlay(null);
+    writePageUrl(page);
+    mainRef.current?.scrollTo(0, 0);
+  };
+  const returnFromDenied = () => {
+    if (!fallbackPage) {
+      live.logout();
+      return;
+    }
+    setRoute({ active: fallbackPage, denied: null });
+    setOverlay(null);
+    writePageUrl(fallbackPage, true);
     mainRef.current?.scrollTo(0, 0);
   };
   const openBooking = time => {
+    if (!canCreateBooking) {
+      setRoute({ active: null, denied: "agenda" });
+      return;
+    }
     setBookingTime(typeof time === "string" ? time : "");
     setOverlay("booking");
   };
 
   useEffect(() => {
+    const syncRoute = () => {
+      setRoute(resolveInitialNavigation(live));
+      setOverlay(null);
+      setFocusSlot(null);
+      setClientFilter("todos");
+      mainRef.current?.scrollTo(0, 0);
+    };
+    window.addEventListener("popstate", syncRoute);
+    return () => window.removeEventListener("popstate", syncRoute);
+  }, [live.mode, live.perfil, live.permissoes, fallbackPage]);
+
+  useEffect(() => {
     const shortcut = event => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && !showOnboard && !document.querySelector("dialog[open]")) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && (!showOnboard || accessDenied) && !document.querySelector("dialog[open]")) {
         event.preventDefault();
         setOverlay("search");
       }
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [showOnboard]);
+  }, [showOnboard, accessDenied]);
 
-  const page = ADMIN_NAV.flatMap(group => group.items).find(item => item.id === activeNav);
+  const page = availablePages.find(item => item.id === activeNav);
+  const deniedItem = ADMIN_NAV.flatMap(group => group.items).find(item => item.id === accessDenied);
   const isCriticalPage = activeNav === "dash" || activeNav === "agenda";
   const renderPage = () => {
+    if (accessDenied) return <AccessDeniedPage target={deniedItem?.label || "área solicitada"} profile={live.perfil} canReturn={!!fallbackPage} onReturn={returnFromDenied}/>;
     switch (activeNav) {
-      case "dash":     return <HomePage agenda={agenda} navigate={navigate}/>;
+      case "dash":     return <HomePage agenda={agenda} navigate={navigate} live={live} canAccess={canAccess}/>;
       case "agenda":   return <AgendaPage agendaState={agenda} setAgendaState={setAgenda} onNew={openBooking} focusSlot={focusSlot} navigate={navigate}/>;
       case "clients":  return <ClientesPage key={clientFilter} initialFilter={clientFilter}/>;
       case "crm":      return <CRMPage/>;
@@ -6299,27 +6434,27 @@ function AppInner() {
   return (
     <div className="aq-admin">
       <style>{KEYFRAMES}</style>
-      {showOnboard && <Onboarding onDone={() => setShowOnboard(false)}/>}
+      {showOnboard && !accessDenied && <Onboarding onDone={() => setShowOnboard(false)}/>}
       <aside className="aq-sidebar">
         <Brand/>
-        <AdminNavigation active={activeNav} navigate={navigate}/>
+        <AdminNavigation active={activeNav} navigate={navigate} groups={navigation}/>
         <AdminAccount {...live}/>
       </aside>
       <div className="aq-workspace">
-        <Topbar title={isCriticalPage ? "Painel de gestão" : page.label}
+        <Topbar title={accessDenied ? "Acesso não autorizado" : isCriticalPage ? "Painel de gestão" : page?.label || "Painel de gestão"}
           onSearch={() => setOverlay("search")} onNotifications={() => setOverlay("notifications")}
-          unread={notifications.filter(item => item.unread).length} onNew={openBooking}/>
-        <main className="aq-main" ref={mainRef} aria-label={page.label}>
+          unread={notifications.filter(item => item.unread).length} onNew={openBooking} canCreate={canCreateBooking}/>
+        <main className="aq-main" ref={mainRef} aria-label={accessDenied ? "Acesso não autorizado" : page?.label || "Painel de gestão"}>
           <div className={isCriticalPage ? "aq-content" : "aq-content aq-legacy"} key={activeNav}>
             {renderPage()}
           </div>
         </main>
       </div>
-      <MobileNav active={activeNav} navigate={navigate} onNew={openBooking} onMore={() => setOverlay("navigation")}/>
+      <MobileNav active={activeNav} navigation={navigation} navigate={navigate} onNew={openBooking} onMore={() => setOverlay("navigation")} canCreate={canCreateBooking} canSignOut={live.mode === "real"}/>
       {overlay === "navigation" && <AdminDialog title="Mais opções" variant="aq-navigation-dialog" onClose={closeOverlay}>
-        <div className="aq-dialog-body"><AdminNavigation active={activeNav} navigate={navigate}/><AdminAccount {...live}/></div>
+        <div className="aq-dialog-body"><AdminNavigation active={activeNav} navigate={navigate} groups={navigation}/><AdminAccount {...live}/></div>
       </AdminDialog>}
-      {overlay === "search" && <SearchModal agenda={agenda} onClose={closeOverlay} onNavigate={navigate}/>}
+      {overlay === "search" && <SearchModal agenda={agenda} onClose={closeOverlay} onNavigate={navigate} navigation={navigation} canAccess={canAccess}/>}
       {overlay === "notifications" && <NotificationsPanel notifications={notifications} setNotifications={setNotifications} onClose={closeOverlay}/>}
       {overlay === "booking" && <NewAppointment onClose={closeOverlay} time={bookingTime}/>}
     </div>
@@ -6331,9 +6466,11 @@ function AppShell() {
   const [status, setStatus] = useState("checking");   // checking | login | ready
   const [error, setError]   = useState("");
   const [meta, setMeta]     = useState({ mode:"demo", perfil:null, permissoes:null });
+  const authAttempt = useRef(0);
 
   // tenta abrir o painel com a chave atual (no 1º carregamento e no refresh)
   const load = useCallback(async () => {
+    const attempt = ++authAttempt.current;
     const k = adminKeyStore.get();
     if (!ENV.hasBackend) {                 // sem backend configurado → demonstração
       liveDataStore.set(null);
@@ -6345,15 +6482,19 @@ function AppShell() {
     setStatus("checking");
     try {
       const r = await api.dashboard(k);
-      if (r && r.success && r.autenticado) {
-        liveDataStore.set(adaptDashboard(r));
+      if (attempt !== authAttempt.current) return false;
+      if (r?.success === true && r.autenticado === true && Object.hasOwn(PROFILE_LABEL, r.perfil)) {
+        liveDataStore.set(adaptDashboardForProfile(r));
         setMeta({ mode:"real", perfil:r.perfil||null, permissoes:r.permissoes||null });
         setError(""); setStatus("ready"); return;
       }
       adminKeyStore.set("");
+      liveDataStore.set(null);
       setError("Chave incorreta. Tente novamente.");
       setStatus("login");
     } catch (e) {
+      if (attempt !== authAttempt.current) return false;
+      liveDataStore.set(null);
       setError("Não consegui falar com o servidor. Verifique a conexão.");
       setStatus("login");
     }
@@ -6363,12 +6504,14 @@ function AppShell() {
 
   // chamado pela tela de login
   const doLogin = useCallback(async (k) => {
+    const attempt = ++authAttempt.current;
     setError("");
     try {
       const r = await api.dashboard(k);
-      if (r && r.success && r.autenticado) {
+      if (attempt !== authAttempt.current) return false;
+      if (r?.success === true && r.autenticado === true && Object.hasOwn(PROFILE_LABEL, r.perfil)) {
         adminKeyStore.set(k);                 // persiste só neste aparelho
-        liveDataStore.set(adaptDashboard(r));
+        liveDataStore.set(adaptDashboardForProfile(r));
         setMeta({ mode:"real", perfil:r.perfil||null, permissoes:r.permissoes||null });
         setStatus("ready");
         return true;
@@ -6376,12 +6519,15 @@ function AppShell() {
       setError("Chave incorreta. Tente novamente.");
       return false;
     } catch (e) {
+      if (attempt !== authAttempt.current) return false;
+      liveDataStore.set(null);
       setError("Não consegui falar com o servidor. Verifique a conexão e tente de novo.");
       return false;
     }
   }, []);
 
   const logout = useCallback(() => {
+    authAttempt.current++;
     adminKeyStore.set("");
     liveDataStore.set(null);
     setMeta({ mode:"demo", perfil:null, permissoes:null });

@@ -74,6 +74,18 @@ A crítica Impeccable foi feita por avaliação de código independente do detec
 - **P2:** idioma adicional está incompleto; alguns estados e mensagens dinâmicas continuam em português.
 - **P3:** detector encontrou 5 avisos em 2 regras: uma curva de easing elástica (`src/App.jsx:20`) e quatro transições de propriedade de layout em barras/gráficos (`src/App.jsx:1014, 1936, 4014`; `src/BookingPortal.jsx:1728`). O impacto provável está localizado nos indicadores; rever a curva de animação no admin.
 
+## Limites do RBAC de navegação (issue #6)
+
+O painel usa `perfil` e `permissoes` retornados por `actionDashboard_` para filtrar menus, atalhos e páginas diretas. Hoje, a matriz do servidor libera `dashboard` e `morningBriefing` para os três perfis, `metricas` para administração e recepção, e configuração/serviços apenas para administração. Financeiro usa a permissão `verMetricas`; Relatórios permanece exclusivo da administração porque também consulta `resumoMensal`/`comissao`, sem concessão explícita para recepção. A maior parte das demais ações não tem entrada explícita em `RBAC` e, por isso, `requireRole_` as restringe à administração.
+
+Isso deixa lacunas que a navegação não pode corrigir sozinha:
+
+- `actionDashboard_` aceita os três perfis e devolve a agenda global do dia e campos de clientes. O frontend oculta esses dados para barbeiro, mas a resposta ainda chega ao navegador; o servidor precisa filtrar a resposta para garantir autorização de dados.
+- A chave `BARBEIRO_KEY` representa um perfil compartilhado, sem vínculo com um barbeiro específico. Não há base para filtrar a agenda por profissional nem para conceder acesso individual.
+- A recusa de páginas diretas no painel é uma proteção de interface. A autorização efetiva continua dependendo de cada endpoint; não existe autorização de página ou sessão persistente no servidor.
+
+Para liberar agenda, clientes, caixa, relatórios ou outras áreas à recepção/barbeiro, o backend precisa declarar permissões para as operações correspondentes e filtrar os dados por perfil antes de a navegação expor essas áreas.
+
 ## Plano recomendado
 
 1. **Segurança e proteção de dados:** OTP/sessões de cliente, autorização de propriedade, RBAC completo, proteção das ações de envio e dos dados de barbeiro, allowlist da configuração pública, hardening dos webhooks, opt-out e consentimento registrável.
