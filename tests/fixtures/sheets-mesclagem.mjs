@@ -21,10 +21,15 @@ export function fixtureMesclagem() {
         const width = Math.max(1, ...data.rows.map(row => row.length));
         return data.rows.map(row => Array.from({ length:width }, (_, i) => row[i] ?? ""));
       } }),
-      getRange:(r, c, height = 1) => ({
+      getRange:(r, c, height = 1, width = 1) => ({
         getValue:() => data.rows[r - 1]?.[c - 1] ?? "",
+        getValues:() => Array.from({ length:height }, (_, i) =>
+          Array.from({ length:width }, (_, j) => data.rows[r - 1 + i]?.[c - 1 + j] ?? "")),
         isBlank:() => data.rows.slice(r - 1, r - 1 + height).every(row => row[c - 1] == null || row[c - 1] === ""),
         setValue:v => { data.rows[r-1][c-1] = v; },
+        setValues:values => values.forEach((valuesRow, i) => valuesRow.forEach((value, j) => {
+          data.rows[r - 1 + i][c - 1 + j] = value;
+        })),
       }),
       insertColumnsAfter:(_, count) => { data.columns += count; },
       clearContents:() => { data.rows = []; },
@@ -89,7 +94,7 @@ export function fixtureMesclagem() {
     Utilities:{
       getUuid:randomUUID,
       formatDate:(d, tz, spec) => spec === "yyyy-MM-dd" ? d.toISOString().slice(0,10) : d.toISOString(),
-      computeHmacSha256Signature:(data,key) => createHmac("sha256", key).update(data).digest(),
+      computeHmacSha256Signature:(data,key) => Array.from(createHmac("sha256", key).update(data).digest(), byte => byte < 128 ? byte : byte - 256),
       base64EncodeWebSafe:bytes => Buffer.from(bytes).toString("base64url"),
     },
     Session:{ getScriptTimeZone:() => "America/Sao_Paulo" },
@@ -117,7 +122,7 @@ export function fixtureMesclagem() {
     ag("AG-TERCEIRO","CLI-021","5500000000002","2026-09-12","realizado"),
   );
   abas.Financeiro.rows.push(["2026-09-10","entrada","fiado","Comanda fictícia",40,"Aquino","CMD-FICTICIA","fiado","aberto"]);
-  abas.Caixa.rows.push(["CX-SIMULADO","2026-09-10","","",0,40,0,"aberto",""]);
+  abas.Caixa.rows.push(["CX-SIMULADO","2026-09-10","","",0,40,"[]","aberto",""]);
   abas.Comandas.rows.push(["CMD-FICTICIA","CX-SIMULADO","CLI-019","Caio","[]",0,40,"fiado","fechada","2026-09-10"]);
   abas.FilaEspera.rows.push(["FE-FICTICIA","CLI-019","5500000000002","Caio","Corte","2026-12-15","10:00","mesmo_dia","aguardando"]);
   abas.Feedbacks.rows.push(["2026-09-10","CLI-019","5500000000002","AG-DUPLICADO",5,""]);
