@@ -1453,7 +1453,7 @@ function Portal() {
       if (!r?.cotacao || !Array.isArray(r.slots)) {
         throw new Error(r?.error || "O servidor precisa da atualização de horários por profissional.");
       }
-      if (ativa) setConsulta({ chave:chaveConsulta, slots:r.slots, cotacao:r.cotacao });
+      if (ativa) setConsulta({ chave:chaveConsulta, slots:r.slots, cotacao:r.cotacao, motivo:r.motivo });
     }).catch(e => {
       if (ativa) setConsulta({ chave:chaveConsulta, error:e.message || "Não foi possível consultar os horários." });
     });
@@ -2122,7 +2122,7 @@ function Portal() {
           </div>
         ) : slots.length===0 ? (
           <div style={{textAlign:"center",color:T.muted,fontSize:13,padding:"24px 0 8px"}}>
-            <div>Sem horários livres neste dia.</div>
+            <div>{resposta?.motivo || "Sem horários livres neste dia."}</div>
             {ENV.hasBackend && (
               <button onClick={async ()=>{
                 setFilaMsg("");
