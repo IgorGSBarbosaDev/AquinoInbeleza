@@ -235,6 +235,33 @@ node --test tests/cliente-mesclagem.test.mjs
 > Nada inventado: o que resta é exatamente o que o master marca como
 > integração externa / V2. O site + CRM + segurança + bot estão completos e fiéis.
 
+### Cupom individual do sorteio (AQ-V2-12)
+
+- **Fidelização → Sorteio** começa com a campanha desligada. Quando ligada, o
+  sorteio usa os pesos cadastrados se a primeira resposta à pesquisa
+  pós-atendimento for de 4 ou 5 estrelas. Cada atendimento gera uma participação.
+  O WhatsApp informa o prêmio.
+- Configure resgate por cupom somente para um benefício aprovado sobre o total
+  da comanda. Informe o desconto em reais ou em percentual e quantos dias após
+  o sorteio o código vale. A data final é inclusiva no fuso do script. O WhatsApp
+  informa o código e a validade. Prêmios sem configuração de cupom mantêm o
+  resgate manual.
+- No **Caixa**, abra a comanda pelo telefone do cliente para vinculá-la ao
+  cadastro. Adicione os itens, aplique o código e confira os pagamentos. O
+  servidor revalida o cliente, a validade, o uso anterior e o valor do benefício
+  no fechamento. O código aparece como resgatado na comanda encerrada.
+- Em planilhas existentes, confira as colunas reservadas G de `Feedbacks`
+  (`ResultadoSorteio`), I de `Cupons` (`ParticipacaoSorteio`) e M de `Comandas`
+  (`CupomSorteio`). O fluxo acrescenta os cabeçalhos no primeiro uso. O
+  fechamento também valida o cabeçalho L de `Comandas` (`CupomMarco`).
+
+Confirme a validade e o benefício de cada prêmio antes de ativar a emissão.
+Prêmios restritos a serviços ou combos e premiações manuais anteriores dependem
+de regra comercial aprovada. A emissão automática cobre descontos sobre o
+total da comanda. Para ativá-la, configure `META_APP_SECRET` e valide o repasse
+da assinatura pelo proxy descrito acima. O NPS de uma campanha ativa com
+cupons exige assinatura válida, inclusive em ambientes com webhook permissivo.
+
 ### Marcos por atendimento concluído (AQ-V2-11)
 
 - Na **Agenda**, use **Concluir** depois do fim do horário reservado. A confirmação

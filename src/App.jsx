@@ -133,7 +133,7 @@ const api = {
   caixaSangria: (key, valor, motivo) => api._post({ action: "caixaSangria", key, valor, motivo }),
   comandaCriar: (key, telefone, nome) => api._post({ action: "comandaCriar", key, telefone, nome }),
   comandaAtualizar: (key, id, itens, desconto) => api._post({ action: "comandaAtualizar", key, id, itens, desconto }),
-  comandaFechar: (key, id, formaPagamento, cupom, gorjeta, fiado, marco) => api._post({ action: "comandaFechar", key, id, formaPagamento, cupom, gorjeta, fiado, ...marco }),
+  comandaFechar: (key, id, formaPagamento, cupom, gorjeta, fiado, validacao) => api._post({ action: "comandaFechar", key, id, formaPagamento, cupom, gorjeta, fiado, ...validacao }),
   fiadoListar: (key) => api._post({ action: "fiadoListar", key }),
   fiadoQuitar: (key, comandaId, formaPagamento) => api._post({ action: "fiadoQuitar", key, comandaId, formaPagamento }),
   comandaListar: (key) => api._post({ action: "comandaListar", key }),
@@ -3395,9 +3395,11 @@ const CaixaPage = () => {
   const difference = Math.round((cart - paid) * 100) / 100;
   const payStatus = order?.credit ? "Pagamento em aberto no fiado" : difference > 0
     ? `Falta ${moneyBRL.format(difference)}` : difference < 0 ? `Excedente de ${moneyBRL.format(-difference)}` : "Valor da comanda coberto";
-  const updateOrder = () => api.comandaAtualizar(key, order.id, order.items, order.cupomMarco && order.applied ? 0 : cashAmount(order.discount));
+  const updateOrder = () => api.comandaAtualizar(key, order.id, order.items,
+    order.applied && (order.cupomMarco || order.cupomSorteio) ? 0 : cashAmount(order.discount));
   const finishOrder = () => {
     if (!order.items.length) { setError("Adicione pelo menos um item."); return; }
+    if (order.code.trim() && !order.applied) { setError("Aplique o cupom ou apague o código antes de fechar."); return; }
     if (!order.credit && (Math.abs(difference) > 0.01 || Object.values(order.payments).some(value => Number(value) < 0))) {
       setError("Confira os valores. A soma das formas de pagamento precisa corresponder ao total."); return;
     }
@@ -3406,9 +3408,15 @@ const CaixaPage = () => {
     confirm(async () => {
       const updated = await updateOrder();
       if (updated?.success !== true) return updated;
-      const marco = order.cupomMarco && order.applied ? { descontoMarco:cashAmount(order.discount), totalMarco:cart } : undefined;
-      const result = await api.comandaFechar(key, order.id, order.credit ? "fiado" : payments, order.applied, cashAmount(order.tip), order.credit, marco);
+      const validacao = {};
+      if (order.applied && order.cupomMarco) Object.assign(validacao, { descontoMarco:cashAmount(order.discount), totalMarco:cart });
+      if (order.applied && order.cupomSorteio) Object.assign(validacao, { descontoSorteio:cashAmount(order.discount), totalSorteio:cart });
+      const result = await api.comandaFechar(key, order.id, order.credit ? "fiado" : payments, order.applied, cashAmount(order.tip), order.credit, validacao);
       if (result?.success && result.marcosFidelidade) aplicarComparecimento(result);
+      if (result?.reaplicarCupom) {
+        patchOrder({ applied:"", discount:0 });
+        setCouponFeedback("");
+      }
       return result;
     }, result => `${result.fiado ? "Comanda lançada no fiado" : "Comanda fechada"} · ${moneyBRL.format(result.total)}`, "Não foi possível fechar a comanda.");
   };
@@ -3450,7 +3458,8 @@ const CaixaPage = () => {
             action={<button type="button" className="aq-btn aq-primary" disabled={busy || pending || !!loadError} onClick={() => openDialog("new")}><Ico n="plus" size={18}/>Nova comanda</button>}>
             {orders.length ? <ul className="aq-cash-list">
               {orders.map(item => <li key={item.id}>
-                <div><strong>{item.nome || "Cliente"}</strong><small>{item.itens?.length || 0} itens {item.formaPagamento && `· ${paymentLabel(item.formaPagamento)}`}</small></div>
+                <div><strong>{item.nome || "Cliente"}</strong><small>{item.itens?.length || 0} itens {item.formaPagamento && `· ${paymentLabel(item.formaPagamento)}`}</small>
+                  {item.cupomSorteio && <small>{item.cupomSorteio} · Resgatado</small>}</div>
                 <strong>{moneyBRL.format(item.total)}</strong>
                 {item.status === "aberta"
                   ? <button type="button" className="aq-btn" disabled={busy || pending || !!loadError} onClick={() => openOrder(item)}>Abrir comanda</button>
@@ -3485,10 +3494,10 @@ const CaixaPage = () => {
                 <button type="button" className="aq-btn" disabled={busy} onClick={() => openDialog("coupon", blankCoupon())}>Novo cupom</button>
                 {coupons?.length ? <ul className="aq-cash-list">
                   {coupons.map(item => <li key={item.codigo}><div><strong>{item.codigo}</strong>
-                    <small>{item.ativo ? "Ativo" : "Inativo"} · {item.tipo === "percent" ? `${item.valor}%` : moneyBRL.format(item.valor)}
+                    <small>{item.sorteio && "Sorteio · "}{item.sorteio && item.usoCount > 0 ? "Resgatado" : item.ativo ? "Ativo" : "Inativo"} · {item.tipo === "percent" ? `${item.valor}%` : moneyBRL.format(item.valor)}
                       {item.validade && ` · até ${String(item.validade).slice(0, 10).split("-").reverse().join("/")}`}
                       {item.usoMax > 0 && ` · ${item.usoCount}/${item.usoMax} usos`}</small></div>
-                    <button type="button" className="aq-btn" disabled={busy} onClick={() => openDialog("coupon", { ...item, validade:String(item.validade || "").slice(0, 10) })}>Editar</button></li>)}
+                    {!item.sorteio && <button type="button" className="aq-btn" disabled={busy} onClick={() => openDialog("coupon", { ...item, validade:String(item.validade || "").slice(0, 10) })}>Editar</button>}</li>)}
                 </ul> : coupons && <p className="aq-business-note">Nenhum cupom cadastrado.</p>}
               </div>
             </details>
@@ -3571,13 +3580,17 @@ const CaixaPage = () => {
         </section>
         <section className="aq-cash-editor-section">
           <h3>Desconto e pagamento</h3>
-          <div className="aq-cash-fields">
-            <CashInput label="Código do cupom" value={order.code} onChange={event => patchOrder({ code:event.target.value })}/>
+          <div className="aq-cash-fields aq-cash-coupon-fields">
+            <CashInput label="Código do cupom" value={order.code} onChange={event => {
+              patchOrder({ code:event.target.value, ...(order.applied ? { applied:"", discount:0 } : {}) });
+              setCouponFeedback("");
+              setError("");
+            }}/>
             <CashInput id="aq-cash-discount" label="Desconto (R$)" amount value={order.discount} onChange={event => { patchOrder({ discount:event.target.value, applied:"" }); setCouponFeedback(""); }}/>
             <button type="button" className="aq-btn" disabled={!order.code.trim() || !order.items.length}
               onClick={() => mutate(() => api.cupomValidar(key, order.code.trim(), cashTotal(order.items, 0), order.id), result => {
-                patchOrder({ discount:result.desconto, cupomMarco:result.marco, applied:result.codigo || order.code.trim().toUpperCase() });
-                setCouponFeedback(`Cupom aplicado · ${moneyBRL.format(result.desconto)} de desconto`);
+                patchOrder({ discount:result.desconto, cupomMarco:result.marco, cupomSorteio:result.sorteio, applied:result.codigo || order.code.trim().toUpperCase() });
+                setCouponFeedback(`${result.premio ? `${result.premio} · ` : ""}Cupom aplicado · ${moneyBRL.format(result.desconto)} de desconto`);
               }, "Cupom inválido.", { reload:false })}>Aplicar cupom</button>
           </div>
           {couponFeedback && <p className="aq-business-note" role="status">{couponFeedback}</p>}
@@ -3772,9 +3785,11 @@ const LoyaltyPage = ({ setAgenda }) => {
           ? "A chave foi recusada. Informe outra chave e tente novamente."
           : code === "sem_permissao"
             ? "Esta credencial não tem permissão para salvar configurações. Use uma chave de administrador."
-            : code === "config_invalida"
-              ? "O servidor recusou a configuração. Confira os campos e tente novamente."
-              : "Não foi possível salvar a configuração. Confira a conexão e tente novamente.";
+            : ({
+              cupom_sorteio_invalido:"Confira o nome do prêmio, o valor do desconto e os dias de validade na aba Sorteio.",
+              sorteio_webhook_sem_assinatura:"Configure a assinatura do webhook do WhatsApp antes de ativar cupons de sorteio.",
+              config_invalida:"O servidor recusou a configuração. Confira os campos e tente novamente.",
+            })[code] || "Não foi possível salvar a configuração. Confira a conexão e tente novamente.";
         setSaveFeedback({ kind:"error", message, forcePrompt:isAuthError });
       }
     } catch (error) {
@@ -4194,13 +4209,39 @@ const LoyaltyPage = ({ setAgenda }) => {
                           </label>
                           <div className="aq-loyalty-prize-chance"><span>Chance estimada</span><strong>{chance == null ? "—" : chance + "%"}</strong></div>
                           <button className="aq-btn aq-loyalty-row-button aq-loyalty-remove" type="button" aria-label={"Remover " + (premio.nome || "prêmio")} onClick={() => removePrize(index)}>Remover</button>
+                          <div className="aq-loyalty-prize-redemption">
+                            <label>
+                              <span>Resgate</span>
+                              <select className="aq-loyalty-input" value={premio.cupom?.tipo || ""} onChange={event => {
+                                const tipo = event.target.value;
+                                updatePrize(index, { cupom:tipo ? { ...premio.cupom, tipo } : null });
+                              }}>
+                                <option value="">Manual no atendimento</option>
+                                <option value="percent">Cupom em % sobre o total</option>
+                                <option value="fixo">Cupom em R$ sobre o total</option>
+                              </select>
+                            </label>
+                            {premio.cupom && <>
+                              <label>
+                                <span>Desconto ({premio.cupom.tipo === "percent" ? "%" : "R$"})</span>
+                                <input className="aq-loyalty-input" type="number" min="0.01" step="0.01"
+                                  max={premio.cupom.tipo === "percent" ? 100 : undefined} value={premio.cupom.valor ?? ""}
+                                  onChange={event => updatePrize(index, { cupom:{ ...premio.cupom, valor:event.target.valueAsNumber || null } })}/>
+                              </label>
+                              <label>
+                                <span>Validade (dias após o sorteio)</span>
+                                <input className="aq-loyalty-input" type="number" min="1" step="1" value={premio.cupom.validadeDias ?? ""}
+                                  onChange={event => updatePrize(index, { cupom:{ ...premio.cupom, validadeDias:event.target.valueAsNumber || null } })}/>
+                              </label>
+                            </>}
+                          </div>
                         </div>
                       );
                     })}
                   </div>
                 )}
                 <button className="aq-btn aq-loyalty-add" type="button" onClick={addPrize}>Adicionar prêmio</button>
-                <p className="aq-loyalty-form-note">O sorteio ocorre no fluxo de avaliação conectado ao WhatsApp. O resgate é feito manualmente no atendimento.</p>
+                <p className="aq-loyalty-form-note">O WhatsApp informa o prêmio. Quando o resgate é por cupom, também envia o código de uso único e a validade.</p>
               </ShadcnCardContent>
             </ShadcnCard>
         </section>
