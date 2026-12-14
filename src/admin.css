@@ -962,3 +962,15 @@ button.aq-notification[data-unread="true"] { border-color: color-mix(in srgb, va
   .aq-waitlist-skeleton-row { grid-template-columns: 36px minmax(0, 1fr); padding-inline: 12px; }
   .aq-waitlist-skeleton-row b { display: none; }
 }
+
+.aq-config-professional-terms {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--aq-border);
+  border-radius: 10px;
+}
+.aq-config-professional-terms legend { padding: 0 4px; font-weight: 600; }
+.aq-config-professional-terms small { color: var(--aq-muted); }

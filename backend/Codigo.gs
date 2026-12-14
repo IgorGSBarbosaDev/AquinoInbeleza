@@ -29,7 +29,7 @@ var HEADERS = {
   // Pontos (col N) é append-only: saldo de pontos de fidelidade (ERP v7).
   CLIENTES:     ['ClienteID','Telefone','Nome','NomeAbreviado','UltimoAgendamento','TotalAgendamentos','IntervaloDias','Nascimento','UltimoLembrete','Email','Dependentes','Foto','Bloqueado','Pontos','MescladoPara'],
   // Para (col O) também é append-only: nome do dependente quando o atendimento é p/ um filho.
-  AGENDAMENTOS: ['ID','Nome','NomeAbreviado','Telefone','ClienteID','Servico','Duracao','Data','Horario','Preco','Status','CriadoEm','SinalStatus','Barbeiro','Para','Observacao','HistoricoPresenca'],
+  AGENDAMENTOS: ['ID','Nome','NomeAbreviado','Telefone','ClienteID','Servico','Duracao','Data','Horario','Preco','Status','CriadoEm','SinalStatus','Barbeiro','Para','Observacao','HistoricoPresenca','BarbeiroID'],
   FINANCEIRO:   ['Data','Tipo','Categoria','Descricao','Valor','Profissional','AgendamentoID','FormaPagamento','Status'],
   SERVICOS:     ['ID','Nome','Preco','Duracao','Ativo'],
   FEEDBACKS:    ['Timestamp','ClienteID','Telefone','AgendamentoID','Nota','Comentario'],
@@ -50,7 +50,7 @@ var HEADERS = {
 
 // Índices de coluna (0-based) — espelham os mnemônicos do master
 var CLI = { ID:0, TEL:1, NOME:2, ABREV:3, ULTIMO_AG:4, TOTAL:5, INTERVALO:6, NASC:7, ULTIMO_LEM:8, EMAIL:9, DEP:10, FOTO:11, BLOQ:12, PONTOS:13, MESCLADO:14 };
-var AG  = { ID:0, NOME:1, ABREV:2, TEL:3, CLI_ID:4, SERV:5, DUR:6, DATA:7, HORA:8, PRECO:9, STATUS:10, CRIADO:11, SINAL:12, BARBEIRO:13, PARA:14, OBS:15, PRESENCA_HIST:16 };
+var AG  = { ID:0, NOME:1, ABREV:2, TEL:3, CLI_ID:4, SERV:5, DUR:6, DATA:7, HORA:8, PRECO:9, STATUS:10, CRIADO:11, SINAL:12, BARBEIRO:13, PARA:14, OBS:15, PRESENCA_HIST:16, BARBEIRO_ID:17 };
 var MP_ = { ID:0, TS:1, TIPO:2, DESTINO:3, CONTEUDO:4, TENTATIVAS:5, ERRO:6, STATUS:7 };
 
 var STATUS = { CONFIRMADO:'confirmado', PRESENCA:'presenca_confirmada', CANCELADO:'cancelado', FALTOU:'faltou', REALIZADO:'realizado', AGUARDANDO:'aguardando_sinal' };
@@ -462,6 +462,7 @@ function doPost(e) {
     if (!checarRateLimit_('post_' + (body.telefone || body.tel || 'anon'))) return json_(respostaErro_('rate_limit'));
 
     switch (body.action) {
+      case 'slotsAdmin':       return requireRole_(body, 'dashboard', function(perfil){ return actionSlots_(body, perfil === 'admin'); });
       case 'agendamento':      return json_(actionAgendamento_(body));
       case 'cancelar':         return json_(actionCancelar_(body));
       case 'confirmarPresenca':return json_(actionConfirmarPresenca_(body));
@@ -611,6 +612,7 @@ function respostaErro_(code) {
     nao_autorizado:'Não autorizado', admin_invalido:'Senha incorreta', rate_limit:'Muitas requisições',
     acao_desconhecida:'Ação não reconhecida', erro_interno:'Erro interno', dados_invalidos:'Dados inválidos',
     sem_permissao:'Seu perfil não tem permissão para esta ação',
+    barbeiro_invalido:'Profissional indisponível. Atualize a página e escolha um profissional da lista.',
     servico_invalido:'Serviço indisponível. Atualize a página e escolha um serviço da lista.',
   };
   return { success:false, code:code, error: msgs[code] || 'Erro' };
@@ -1026,30 +1028,142 @@ function autorizarDriveFotos() {
   return pasta.getUrl();
 }
 
-function actionSlots_(p) {
-  var data = p.data;
-  var duracao = parseInt(p.duracao, 10) || 45;
-  var cfg = getConfig_();
-  var dow = diaSemana_(data);
-  var h = cfg.horarios.filter(function(x){ return x.dia === dow; })[0];
-  if (!h || h.fechado) return { slots:[], fechado:true };
-  var passo = cfg.operacao.slotMin || 15;
-  // Ocupação REAL por DURAÇÃO (mesma regra do P0-2): cada agendamento bloqueia de ini até ini+duracao.
-  // Ignora cancelado/faltou. Antes só barrava a hora exata e podia ofertar slot que o backend recusa.
-  var agBusy = getAgendamentos_()
-    .filter(function(a){ return a[AG.DATA] === data && a[AG.STATUS] !== STATUS.CANCELADO && a[AG.STATUS] !== STATUS.FALTOU; })
-    .map(function(a){ var ini = toMin_(a[AG.HORA]); return { ini: ini, fim: ini + (Number(a[AG.DUR]) || 45) }; });
-  var busy = intervalosOcupadosCalendar_(data).concat(agBusy).concat(bloqueiosDoDia_(data)); // Calendar + agendamentos + bloqueios (folga/feriado)
-  // Antecedência mínima: no dia de hoje, não ofertar horários antes de agora + operacao.antecedencia (min).
-  var minMin = -1;
-  if (data === hojeISO_()) minMin = toMin_(Utilities.formatDate(new Date(), tz_(), 'HH:mm')) + (Number(cfg.operacao.antecedencia) || 0);
-  var slots = [];
-  for (var t = toMin_(h.abre); t + duracao <= toMin_(h.fecha); t += passo) {
-    if (t < minMin) continue;
-    var colide = busy.some(function(b){ return t < b.fim && (t + duracao) > b.ini; });
-    if (!colide) slots.push(fromMin_(t));
+function nomeProfissional_(nome) {
+  return String(nome || '').trim().toLowerCase();
+}
+
+function profissionalReserva_(b, cfg) {
+  var ativos = (cfg.barbeiros || []).filter(function(p){ return p.ativo !== false; });
+  if (b.barbeiroId != null && b.barbeiroId !== '') {
+    return ativos.find(function(p){ return String(p.id) === String(b.barbeiroId); });
   }
-  return { slots: slots };
+  var nome = nomeProfissional_(b.barbeiro);
+  if (!nome) return null;
+  var matches = ativos.filter(function(p){ return nomeProfissional_(p.nome) === nome; });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function cotacaoReserva_(b, cfg, profissional, manual) {
+  var lista = Array.isArray(b.servicos) && b.servicos.length ? b.servicos : [
+    typeof b.servico === 'object' && b.servico ? b.servico :
+      { nome:b.servico, preco:b.preco || b.valor, duracao:b.duracao },
+  ];
+  var fonte = lista.map(function(item){
+    if (!item) return null;
+    var servico = (cfg.servicos || []).find(function(s){
+      return item.id != null ? String(s.id) === String(item.id) :
+        item.nome && nomeProfissional_(s.nome) === nomeProfissional_(item.nome);
+    });
+    // Mantém a entrada manual avulsa do contrato legado (sem ID de catálogo).
+    if (!servico) return manual && item.id == null && item.nome ? item : null;
+    if (!manual && servico.ativo === false) return null;
+    var ajuste = profissional && (servico.porProfissional || {})[profissional.id];
+    return {
+      nome:servico.nome,
+      preco:ajuste && ajuste.preco != null ? ajuste.preco : servico.preco,
+      duracao:ajuste && ajuste.duracao != null ? ajuste.duracao : servico.duracao,
+    };
+  });
+  if (!fonte.every(Boolean)) return null;
+  var nome = fonte.map(function(s){ return String(s.nome || '').trim(); }).filter(Boolean).join(' + ');
+  var duracao = fonte.reduce(function(t,s){
+    var minutos = parseInt(s.duracao, 10);
+    return t + (minutos > 0 ? minutos : 45);
+  }, 0);
+  if (!nome || duracao < 1 || duracao > 1440) return null;
+  var desconto = calcularDescontoMulti_(fonte, !manual && lista.length > 1 ? cfg.descontos : null);
+  return { servico:nome, duracao:duracao, preco:desconto.total, bruto:desconto.bruto, pct:desconto.pct, economia:desconto.economia };
+}
+
+function celulaAgenda_(v, formato) {
+  return v instanceof Date ? Utilities.formatDate(v, tz_(), formato) : String(v || '');
+}
+
+function agendaDoDia_(data, cfg, profissional, ignorarId) {
+  var dia = /^\d{4}-\d{2}-\d{2}$/.test(data) && parseDataHora_(data, '00:00');
+  if (!dia || celulaAgenda_(dia, 'yyyy-MM-dd') !== data) return { fechado:true };
+  var expediente = (cfg.horarios || []).find(function(h){ return h.dia === diaSemana_(data); });
+  var fechado = !expediente || expediente.fechado || !/^\d{1,2}:\d{2}$/.test(expediente.abre) || !/^\d{1,2}:\d{2}$/.test(expediente.fecha);
+  if (fechado) return { fechado:true };
+  var ags = getAgendamentos_();
+  var ocupados = ags.filter(function(a){
+    if (String(a[AG.ID]) === String(ignorarId || '') || celulaAgenda_(a[AG.DATA], 'yyyy-MM-dd') !== data ||
+        a[AG.STATUS] === STATUS.CANCELADO || a[AG.STATUS] === STATUS.FALTOU) return false;
+    if (!profissional) return true;
+    if (a[AG.BARBEIRO_ID]) return String(a[AG.BARBEIRO_ID]) === String(profissional.id);
+    // Nomes antigos reconhecidos ainda indicam o profissional. Sem vínculo confiável, o bloqueio é geral.
+    var nome = nomeProfissional_(a[AG.BARBEIRO]);
+    return nome === nomeProfissional_(profissional.nome) ||
+      !(cfg.barbeiros || []).some(function(p){ return nomeProfissional_(p.nome) === nome; });
+  }).map(function(a){
+    var ini = toMin_(celulaAgenda_(a[AG.HORA], 'HH:mm'));
+    return { ini:ini, fim:ini + (Number(a[AG.DUR]) || 45) };
+  });
+  var bloqueios = bloqueiosDoDia_(data);
+  if (!bloqueios) return { erro:'Não foi possível verificar os bloqueios da agenda. Tente novamente.' };
+  var eventos = intervalosOcupadosCalendar_(data, ags);
+  if (!eventos) return { erro:'Não foi possível consultar o Google Agenda vinculado. Tente novamente.' };
+  var passo = Number((cfg.operacao || {}).slotMin);
+  return {
+    abre:toMin_(expediente.abre), fecha:toMin_(expediente.fecha),
+    passo:Number.isInteger(passo) && passo > 0 ? passo : 15,
+    ocupados:ocupados.concat(bloqueios, eventos),
+  };
+}
+
+function horarioDisponivel_(agenda, data, horario, duracao, cfg, manual, agora) {
+  if (agenda.fechado || !/^([01]\d|2[0-3]):[0-5]\d$/.test(horario)) return false;
+  if (!manual) {
+    var op = cfg.operacao || {};
+    var inicio = parseDataHora_(data, horario).getTime();
+    if (inicio < agora + (Number(op.antecedencia) || 0) * 60000 ||
+        inicio > agora + (Number(op.antecedenciaMaxDias) || 60) * 86400000) return false;
+  }
+  var ini = toMin_(horario), fim = ini + duracao;
+  return ini >= agenda.abre && fim <= agenda.fecha &&
+    (ini - agenda.abre) % agenda.passo === 0 &&
+    !agenda.ocupados.some(function(i){ return ini < i.fim && fim > i.ini; });
+}
+
+function profissionalDaLinha_(r, cfg) {
+  if (r[AG.BARBEIRO_ID]) return { id:r[AG.BARBEIRO_ID], nome:r[AG.BARBEIRO] };
+  var nome = nomeProfissional_(r[AG.BARBEIRO]);
+  var matches = (cfg.barbeiros || []).filter(function(p){ return nome && nomeProfissional_(p.nome) === nome; });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function actionSlots_(p, manual) {
+  var data = String(p.data || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) return respostaErro_('dados_invalidos');
+  var cfg = getConfig_();
+  var profissional, cotacao = null;
+  if (p.agendamentoId) {
+    var r = findRow_(SHEETS.AGENDAMENTOS, AG.ID, p.agendamentoId);
+    if (!r || !telLimpo_(p.tel) || telLimpo_(r.obj[AG.TEL]) !== telLimpo_(p.tel)) return respostaErro_('nao_autorizado');
+    if (!podeReagendar_(r.obj[AG.STATUS])) return { success:false, error:'Este agendamento não pode ser reagendado' };
+    profissional = profissionalDaLinha_(r.obj, cfg);
+    cotacao = { preco:Number(r.obj[AG.PRECO]) || 0, duracao:Number(r.obj[AG.DUR]) || 45 };
+  } else {
+    profissional = profissionalReserva_(p, cfg);
+    if (profissional === undefined) return respostaErro_('barbeiro_invalido');
+    if (typeof p.servicos === 'string') {
+      try { p.servicos = JSON.parse(p.servicos); } catch (e) { return respostaErro_('servico_invalido'); }
+    }
+    if (p.servicos != null || p.servico != null || profissional) {
+      cotacao = cotacaoReserva_(p, cfg, profissional, manual);
+      if (!cotacao) return respostaErro_('servico_invalido');
+    }
+  }
+  // Consultas legadas sem serviço ou profissional continuam aceitas.
+  var duracao = cotacao ? cotacao.duracao : Math.max(1, parseInt(p.duracao, 10) || 45);
+  var agenda = agendaDoDia_(data, cfg, profissional, p.agendamentoId);
+  if (agenda.erro) return { success:false, error:agenda.erro };
+  var slots = [], agora = Date.now();
+  for (var t = agenda.abre; t + duracao <= agenda.fecha; t += agenda.passo) {
+    var hora = fromMin_(t);
+    if (horarioDisponivel_(agenda, data, hora, duracao, cfg, manual, agora)) slots.push(hora);
+  }
+  return { slots:slots, fechado:!!agenda.fechado, cotacao:cotacao };
 }
 
 function actionMeusAgendamentos_(p) {
@@ -1070,136 +1184,100 @@ function actionStatusSinal_(p) {
 }
 
 function actionAgendamento_(b) {
-  // IDEMPOTÊNCIA (SEÇÃO 38): mesmo requestId (duplo-clique/retry) → devolve o
-  // resultado original sem criar agendamento duplicado. Cache 6h cobre retries.
-  var cacheReq = CacheService.getScriptCache();
-  if (b.requestId) {
-    var prev = cacheReq.get('req_' + b.requestId);
-    if (prev) { try { return JSON.parse(prev); } catch (e) {} }
+  var cache = CacheService.getScriptCache();
+  var chave = b.requestId ? 'req_' + b.requestId : '';
+  var gravacao = comLockOperacao_(function(){
+    if (chave) {
+      var anterior = cache.get(chave);
+      if (anterior) {
+        try { return { resposta:JSON.parse(anterior) }; } catch (e) {}
+      }
+    }
+    var resultado = gravarAgendamento_(b);
+    if (resultado.success && chave) {
+      // A reserva já ocupa o horário enquanto a resposta de pagamento é preparada.
+      cache.put(chave, JSON.stringify({ success:false, code:'ocupado', error:'Reserva em processamento. Tente novamente.' }), 120);
+    }
+    return resultado;
+  });
+  if (gravacao.resposta) return gravacao.resposta;
+  if (!gravacao.success) return gravacao;
+
+  // As integrações externas rodam depois da gravação e da liberação do lock de operação.
+  var ag = gravacao.agendamento;
+  var resposta = { success:true, id:ag.id, clienteID:gravacao.clienteId,
+    requiresSinal:gravacao.exigeSinal, preco:ag.preco, duracao:ag.duracao };
+  if (gravacao.exigeSinal) {
+    resposta.sinalPct = parseInt(getSecret_(PROP.COBRANCA_PERCENTUAL) || '30', 10);
+    resposta.valorSinal = Math.round(ag.preco * resposta.sinalPct) / 100;
+    resposta.pix = gerarPixSinal_(ag.id, resposta.valorSinal, ag.nome, ag.tel, b.email);
+  } else {
+    registrarFinanceiro_(ag.data, ag.preco, ag.servico, ag.abrev, ag.id);
+    criarEventoCalendar_(ag.id, ag.data, ag.horario, ag.duracao, ag.nome, ag.servico, ag.tel, b.email);
+    enviarConfirmacaoWhatsApp_(ag.tel, ag.nome, ag.servico, ag.data, ag.horario, ag.duracao, ag.preco);
+    enviarEmailConfirmacao_(b.email, ag.nome, ag.servico, ag.data, ag.horario, ag.duracao, ag.preco);
+    notificarDonoNovoAgendamento_(ag.nome, ag.servico, ag.data, ag.horario, ag.para);
+    registrarMetrica_('agendamento_criado', 1, { servico:ag.servico, canal:'site', preco:ag.preco });
   }
+  if (chave) cache.put(chave, JSON.stringify(resposta), 21600);
+  return resposta;
+}
+
+function gravarAgendamento_(b) {
   var nome = String(b.nome || '').trim();
   var tel = telLimpo_(b.telefone || b.tel);
   var data = b.data, horario = b.horario || b.hora;
   // Agendamento MANUAL pelo painel (admin): pula a antecedência mín/máx e dispensa o sinal.
   var ehAdminManual = (b.origem === 'admin') && validarAdmin_(b.key);
-  // Contrato real do front: `servico` chega como OBJETO {nome,duracao,preco}.
-  // Multi-serviço: `servicos` chega como ARRAY [{nome,duracao,preco}, ...] — soma
-  // duração/preço e junta os nomes numa só linha de agendamento. Mantém compat com
-  // objeto único e com campos soltos (servico string + duracao/preco).
-  // C1 (ANTI-FRAUDE): preço e duração SEMPRE vêm do servidor (config), nunca do corpo
-  // do request. O SITE_TOKEN é público (vai embutido no bundle VITE_*), então qualquer
-  // um poderia POSTar um agendamento com preco:0 / duracao:5. Resolve cada serviço por
-  // id (ou nome) contra getConfig_().servicos e usa os valores de lá. Cliente não pode
-  // marcar serviço inativo ("a consultar"); admin manual pode usar valores próprios.
-  var cfgServ = getConfig_().servicos || [];
-  function resolverServico_(s){
-    if (!s) return null;
-    var hit = null;
-    if (s.id != null) hit = cfgServ.filter(function(c){ return String(c.id) === String(s.id); })[0] || null;
-    if (!hit && s.nome) hit = cfgServ.filter(function(c){ return String(c.nome||'').trim().toLowerCase() === String(s.nome||'').trim().toLowerCase(); })[0] || null;
-    return hit;
+  var cfg = getConfig_();
+  var profissional = profissionalReserva_(b, cfg);
+  if (profissional === undefined) return respostaErro_('barbeiro_invalido');
+  var cotacao = cotacaoReserva_(b, cfg, profissional, ehAdminManual);
+  if (!cotacao) return respostaErro_('servico_invalido');
+  var servico = cotacao.servico, duracao = cotacao.duracao, preco = cotacao.preco;
+  if (b.cotacao && (Number(b.cotacao.preco) !== preco || Number(b.cotacao.duracao) !== duracao)) {
+    return { success:false, error:'O preço ou a duração mudou. Consulte os horários novamente.' };
   }
-  var lista = Array.isArray(b.servicos) ? b.servicos.filter(function(s){ return s && (s.id != null || s.nome || s.duracao || s.preco); }) : null;
-  var servObj = (b.servico && typeof b.servico === 'object') ? b.servico : null;
-  var servico, duracao, preco;
-  if (lista && lista.length) {
-    var res = lista.map(resolverServico_);
-    var todosOk = res.every(function(c){ return c && (ehAdminManual || c.ativo !== false); });
-    var fonte = todosOk ? res : (ehAdminManual ? lista : null);
-    if (!fonte) return respostaErro_('servico_invalido');
-    servico = fonte.map(function(s){ return String(s.nome || '').trim(); }).filter(Boolean).join(' + ');
-    duracao = fonte.reduce(function(t, s){ return t + (parseInt(s.duracao, 10) || 0); }, 0) || 45;
-    preco   = fonte.reduce(function(t, s){ return t + (parseFloat(s.preco) || 0); }, 0);
-    // Desconto por múltiplos serviços (escada editável no painel → aba "Descontos"). Aplicado
-    // aqui no servidor, sobre os preços já resolvidos pelo C1 — o portal só espelha. O admin
-    // manual usa o valor cheio (pode dar desconto à mão na comanda).
-    if (!ehAdminManual) preco = calcularDescontoMulti_(fonte, getConfig_().descontos).total;
-  } else {
-    var um = resolverServico_(servObj || { nome: b.servico });
-    if (!um && !ehAdminManual) return respostaErro_('servico_invalido');
-    if (um && um.ativo === false && !ehAdminManual) return respostaErro_('servico_invalido');
-    var src = um || servObj || { nome: b.servico, duracao: b.duracao, preco: (b.preco || b.valor) };
-    servico = String(src.nome || b.servico || '');
-    duracao = parseInt(src.duracao, 10) || 45;
-    preco   = parseFloat(src.preco) || 0;
-  }
-  var observacao = sanitizar_(String(b.observacao || '')).slice(0, 280); // P0-5: pedido especial do cliente
-  if (!nome || !tel || !data || !horario || !servico) return respostaErro_('dados_invalidos');
+  var observacao = sanitizar_(String(b.observacao || '')).slice(0, 280);
+  if (!nome || !tel || !/^\d{4}-\d{2}-\d{2}$/.test(data) || !horario) return respostaErro_('dados_invalidos');
 
-  // F.3: cliente bloqueado (blacklist) não agenda — trava também na API, não só na UI.
   var cliBloq = findClienteByTel_(tel);
   if (cliBloq && ehBloqueado_(cliBloq.obj)) return { success:false, error:'cliente_bloqueado' };
-
-  // Antecedência: não agenda no passado/cedo demais (operacao.antecedencia, min) nem longe
-  // demais (operacao.antecedenciaMaxDias, padrão 60). Rede de segurança no servidor.
-  var iniDt = parseDataHora_(data, horario);
-  if (iniDt && !ehAdminManual) {
-    var op = getConfig_().operacao;
-    var agoraMs = Date.now();
-    if (iniDt.getTime() < agoraMs + (Number(op.antecedencia) || 0) * 60000)
-      return { success:false, error:'Esse horário já passou ou está muito próximo. Escolha outro.' };
-    var maxDias = Number(op.antecedenciaMaxDias) || 60;
-    if (iniDt.getTime() > agoraMs + maxDias * 86400000)
-      return { success:false, error:'Agendamentos só até ' + maxDias + ' dias à frente.' };
+  var agenda = agendaDoDia_(data, cfg, profissional);
+  if (agenda.erro) return { success:false, error:agenda.erro };
+  if (!horarioDisponivel_(agenda, data, horario, duracao, cfg, ehAdminManual, Date.now())) {
+    return { success:false, error:'Horário não disponível' };
   }
 
-  // conflito de horário — sobreposição REAL por duração (P0-2). Ocupa: confirmado/presença/realizado/aguardando_sinal. Ignora: cancelado/faltou.
-  var tNova = toMin_(horario), durNova = duracao;
-  var conflito = getAgendamentos_().some(function(a){
-    if (a[AG.DATA] !== data) return false;
-    if (a[AG.STATUS] === STATUS.CANCELADO || a[AG.STATUS] === STATUS.FALTOU) return false;
-    var tEx = toMin_(a[AG.HORA]), dEx = Number(a[AG.DUR]) || 45;
-    return tNova < (tEx + dEx) && (tNova + durNova) > tEx;
-  });
-  if (conflito) return { success:false, error:'Horário não disponível' };
-
-  // v8: bloqueios (folga/feriado) — cliente não agenda; admin manual pode sobrepor.
-  if (!ehAdminManual) {
-    var tBlk = toMin_(horario);
-    var emBloqueio = bloqueiosDoDia_(data).some(function(bk){ return tBlk < bk.fim && (tBlk + durNova) > bk.ini; });
-    if (emBloqueio) return { success:false, error:'Esse horário está bloqueado (folga/feriado). Escolha outro.' };
+  var planilha = sheet_(SHEETS.AGENDAMENTOS);
+  var colunaId = AG.BARBEIRO_ID + 1;
+  if (planilha.getMaxColumns() < colunaId) {
+    var ultima = planilha.getMaxColumns();
+    planilha.insertColumnsAfter(ultima, colunaId - ultima);
+  }
+  var cabecalho = planilha.getRange(1, colunaId);
+  var valorCabecalho = cabecalho.getValue();
+  if (!valorCabecalho && planilha.getRange(1, colunaId, Math.max(1, planilha.getLastRow()), 1).isBlank()) {
+    cabecalho.setValue('BarbeiroID');
+  } else if (valorCabecalho !== 'BarbeiroID') {
+    return { success:false, error:'A coluna de ID do profissional está ocupada. Confira a planilha de agendamentos.' };
   }
 
+  var cli = upsertCliente_(nome, tel, data, b.nascimento, b.intervaloDias, b.email, serializarDependentes_(b.dependentes), b.foto);
   var id = gerarIdAgendamento_();
   var abrev = formatarNomeAbrev_(nome);
-  var barbeiro = sanitizar_(String(b.barbeiro || '').trim()); // profissional escolhido (col N)
-  var para = sanitizar_(String(b.para || '').trim()).slice(0,60); // dependente (col O), vazio = titular
-  var ag = { id:id, data:data, horario:horario, servico:servico, duracao:duracao, preco:preco };
-  var gravacao = comLockOperacao_(function() {
-    var atual = findClienteByTel_(tel);
-    if (atual && ehBloqueado_(atual.obj)) return respostaErro_('cliente_bloqueado');
-    var cli = upsertCliente_(nome, tel, data, b.nascimento, b.intervaloDias, b.email, serializarDependentes_(b.dependentes), b.foto);
-    var clienteObj = findClienteByTel_(tel);
-    var exigeSinal = !ehAdminManual && deveExigirSinal_(clienteObj ? clienteObj.obj : null, ag);
-    sheet_(SHEETS.AGENDAMENTOS).appendRow([
-      id, sanitizar_(nome), sanitizar_(abrev), tel, cli.id, sanitizar_(servico),
-      duracao, data, horario, preco, exigeSinal ? STATUS.AGUARDANDO : STATUS.CONFIRMADO,
-      nowISO_(), exigeSinal ? 'pendente' : '', barbeiro, para, observacao,
-    ]);
-    return { success:true, cli:cli, exigeSinal:exigeSinal };
-  });
-  if (!gravacao.success) return gravacao;
-  var cli = gravacao.cli, exigeSinal = gravacao.exigeSinal;
-
-  if (exigeSinal) {
-    var pct = parseInt(getSecret_(PROP.COBRANCA_PERCENTUAL) || '30', 10);
-    var valorSinal = Math.round(preco * pct) / 100;
-    var pix = gerarPixSinal_(id, valorSinal, nome, tel, b.email);
-    // sem Calendar/confirmação ainda — só após pagamento aprovado (webhook)
-    var resSinal = { success:true, id:id, clienteID:cli.id, requiresSinal:true, sinalPct:pct, valorSinal:valorSinal, pix:pix };
-    if (b.requestId) cacheReq.put('req_' + b.requestId, JSON.stringify(resSinal), 21600);
-    return resSinal;
-  }
-
-  registrarFinanceiro_(data, preco, servico, abrev, id);
-  criarEventoCalendar_(id, data, horario, duracao, nome, servico, tel, b.email);
-  enviarConfirmacaoWhatsApp_(tel, nome, servico, data, horario, duracao, preco);
-  enviarEmailConfirmacao_(b.email, nome, servico, data, horario, duracao, preco); // SEÇÃO 32 (no-op se EMAIL_ATIVO=0)
-  notificarDonoNovoAgendamento_(nome, servico, data, horario, para);
-  registrarMetrica_('agendamento_criado', 1, { servico:servico, canal:'site', preco:preco });
-  var resOk = { success:true, id:id, clienteID:cli.id, requiresSinal:false };
-  if (b.requestId) cacheReq.put('req_' + b.requestId, JSON.stringify(resOk), 21600);
-  return resOk;
+  var barbeiro = profissional ? sanitizar_(profissional.nome) : '';
+  var para = sanitizar_(String(b.para || '').trim()).slice(0,60);
+  var ag = { id:id, nome:nome, abrev:abrev, tel:tel, para:para, data:data, horario:horario,
+    servico:servico, duracao:duracao, preco:preco };
+  var clienteObj = findClienteByTel_(tel);
+  var exigeSinal = !ehAdminManual && preco > 0 && deveExigirSinal_(clienteObj ? clienteObj.obj : null, ag);
+  planilha.appendRow([
+    id, sanitizar_(nome), sanitizar_(abrev), tel, cli.id, sanitizar_(servico),
+    duracao, data, horario, preco, exigeSinal ? STATUS.AGUARDANDO : STATUS.CONFIRMADO,
+    nowISO_(), exigeSinal ? 'pendente' : '', barbeiro, para, observacao, '', profissional ? profissional.id : '',
+  ]);
+  return { success:true, agendamento:ag, clienteId:cli.id, exigeSinal:exigeSinal };
 }
 
 function actionCancelar_(b) {
@@ -1340,49 +1418,39 @@ function garantirColuna_(sh, indice, titulo) {
   else if (atual !== titulo) throw new Error('Coluna reservada para ' + titulo + ' já está ocupada');
 }
 
-function actionReagendar_(b) {
-  return comLockOperacao_(function() { return actionReagendarComLock_(b); });
+function podeReagendar_(status) {
+  return [STATUS.CONFIRMADO, STATUS.PRESENCA, STATUS.AGUARDANDO].indexOf(status) !== -1;
 }
-function actionReagendarComLock_(b) {
-  var id = b.agendamentoId;
-  var novo = b.novoHorario || {};
-  var data = novo.data || b.data, hora = novo.hora || b.horario || b.hora;
-  var r = findRow_(SHEETS.AGENDAMENTOS, AG.ID, id);
-  if (!r) return { success:false, error:'Agendamento não encontrado' };
 
-  if ([STATUS.CONFIRMADO, STATUS.PRESENCA, STATUS.AGUARDANDO].indexOf(r.obj[AG.STATUS]) === -1)
-    return { success:false, error:'Este agendamento não pode ser reagendado' };
+function actionReagendar_(b) {
+  return comLockOperacao_(function(){
+    var id = b.agendamentoId, novo = b.novoHorario || {};
+    var r = findRow_(SHEETS.AGENDAMENTOS, AG.ID, id);
+    if (!r) return { success:false, error:'Agendamento não encontrado' };
+    var perfil = b.origem === 'admin' && resolverPerfil_(b.key);
+    var tel = telLimpo_(b.tel);
+    if (!perfil && (!tel || telLimpo_(r.obj[AG.TEL]) !== tel)) return respostaErro_('nao_autorizado');
+    if (!podeReagendar_(r.obj[AG.STATUS])) return { success:false, error:'Este agendamento não pode ser reagendado' };
+    var data = novo.data || b.data || celulaAgenda_(r.obj[AG.DATA], 'yyyy-MM-dd');
+    var hora = novo.hora || b.horario || b.hora || celulaAgenda_(r.obj[AG.HORA], 'HH:mm');
+    var duracao = Number(r.obj[AG.DUR]) || 45;
+    var cfg = getConfig_();
+    var agenda = agendaDoDia_(data, cfg, profissionalDaLinha_(r.obj, cfg), id);
+    if (agenda.erro) return { success:false, error:agenda.erro };
+    if (!horarioDisponivel_(agenda, data, hora, duracao, cfg, perfil === 'admin', Date.now())) {
+      return { success:false, error:'Horário não disponível' };
+    }
 
-  // dados do agendamento atual (para checar conflito e recriar o evento no Calendar)
-  var dataFinal = data || r.obj[AG.DATA];
-  var horaFinal = hora || r.obj[AG.HORA];
-  var nome    = r.obj[AG.NOME];
-  var servico = r.obj[AG.SERV];
-  var duracao = Number(r.obj[AG.DUR]) || 45;
-  var tel     = r.obj[AG.TEL];
-
-  // P0-3: conflito por DURAÇÃO no novo horário (mesma regra do P0-2), ignorando ele mesmo.
-  var tNova = toMin_(horaFinal), durNova = duracao;
-  var conflito = getAgendamentos_().some(function(a){
-    if (String(a[AG.ID]) === String(id)) return false; // não conflita consigo mesmo
-    if (a[AG.DATA] !== dataFinal) return false;
-    if (a[AG.STATUS] === STATUS.CANCELADO || a[AG.STATUS] === STATUS.FALTOU) return false;
-    var tEx = toMin_(a[AG.HORA]), dEx = Number(a[AG.DUR]) || 45;
-    return tNova < (tEx + dEx) && (tNova + durNova) > tEx;
+    removerEventoCalendar_(id);
+    setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.DATA, data);
+    setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.HORA, hora);
+    // O sinal pendente e os valores aceitos continuam vinculados à mesma reserva.
+    if (r.obj[AG.STATUS] !== STATUS.AGUARDANDO) {
+      setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.STATUS, STATUS.CONFIRMADO);
+      criarEventoCalendar_(id, data, hora, duracao, r.obj[AG.NOME], r.obj[AG.SERV], r.obj[AG.TEL], b.email || '');
+    }
+    return { success:true, id:id, data:data, horario:hora };
   });
-  if (conflito) return { success:false, error:'Horário não disponível' };
-
-  // remove o evento antigo do Calendar ANTES de gravar (o fallback do remover lê a linha antiga)
-  removerEventoCalendar_(id);
-
-  if (data) setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.DATA, data);
-  if (hora) setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.HORA, hora);
-  setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.STATUS, STATUS.CONFIRMADO);
-
-  // cria o evento no novo horário
-  criarEventoCalendar_(id, dataFinal, horaFinal, duracao, nome, servico, tel, b.email || '');
-
-  return { success:true, id:id, data:dataFinal, horario:horaFinal };
 }
 
 // anti-spam: grava UltimoLembrete (col I) — NUNCA UltimoAgendamento (col E)
@@ -1812,13 +1880,13 @@ function bloqueiosDoDia_(data) {
     var rows = sh.getDataRange().getValues();
     for (var i = 1; i < rows.length; i++) {
       var r = rows[i];
-      var di = String(r[BL.DATA_INI]||''); var df = String(r[BL.DATA_FIM]||'') || di;
+      var di = celulaAgenda_(r[BL.DATA_INI], 'yyyy-MM-dd'); var df = celulaAgenda_(r[BL.DATA_FIM], 'yyyy-MM-dd') || di;
       if (!di || data < di || data > df) continue;
-      var hi = String(r[BL.HORA_INI]||''), hf = String(r[BL.HORA_FIM]||'');
+      var hi = celulaAgenda_(r[BL.HORA_INI], 'HH:mm'), hf = celulaAgenda_(r[BL.HORA_FIM], 'HH:mm');
       if (hi && hf) out.push({ ini: toMin_(hi), fim: toMin_(hf) });
       else out.push({ ini: 0, fim: 1440 }); // dia inteiro
     }
-  } catch (e) { logErro_('bloqueiosDoDia', e); }
+  } catch (e) { logErro_('bloqueiosDoDia', e); return null; }
   return out;
 }
 function actionBloqueioListar_() {
@@ -2181,6 +2249,19 @@ function actionSalvarConfig_(b) {
     return { success:true, salvo:true, modo:'legado' };
   }
 
+  var ids = new Set((cfg.barbeiros || []).map(function(p){ return String(p.id); }));
+  var ajustesValidos = (cfg.servicos || []).every(function(s){
+    if (s.porProfissional == null) return true;
+    if (typeof s.porProfissional !== 'object' || Array.isArray(s.porProfissional)) return false;
+    return Object.keys(s.porProfissional).every(function(id){
+      var ajuste = s.porProfissional[id];
+      return ids.has(id) && ajuste && (ajuste.preco != null || ajuste.duracao != null) &&
+        (ajuste.preco == null || (Number.isFinite(ajuste.preco) && ajuste.preco >= 0)) &&
+        (ajuste.duracao == null || (Number.isInteger(ajuste.duracao) && ajuste.duracao > 0 && ajuste.duracao <= 1440));
+    });
+  });
+  if (!ajustesValidos) return { success:false, error:'Confira os preços e as durações por profissional.' };
+
   // Shape RICO do nosso admin: { barbearia, servicos, horarios, operacao }
   saveConfig_(cfg);
   var legacy = derivarLegacy_(cfg);
@@ -2211,7 +2292,7 @@ function actionServicoDelete_(b) {
 }
 
 // ─── BARBEIROS / PROFISSIONAIS (CRUD — editável no painel) ──────────────────
-function nextBarbeiroId_(barbeiros) { return (barbeiros||[]).reduce(function(m,x){ return Math.max(m, x.id||0); }, 0) + 1; }
+function nextBarbeiroId_(barbeiros) { return (barbeiros||[]).reduce(function(m,x){ return Math.max(m, x.id||0); }, Date.now()) + 1; }
 function actionBarbeiroCreate_(b) {
   var cfg = getConfig_(); if (!Array.isArray(cfg.barbeiros)) cfg.barbeiros = [];
   var nome = sanitizar_(String(b.nome||'').trim());
@@ -2234,6 +2315,7 @@ function actionBarbeiroDelete_(b) {
   var id = parseInt(b.id,10); var antes = cfg.barbeiros.length;
   cfg.barbeiros = cfg.barbeiros.filter(function(x){ return x.id!==id; });
   if (cfg.barbeiros.length===antes) return { success:false, error:'barbeiro_nao_encontrado' };
+  (cfg.servicos || []).forEach(function(s){ if (s.porProfissional) delete s.porProfissional[id]; });
   saveConfig_(cfg); return { success:true, removido:id };
 }
 
@@ -3141,7 +3223,7 @@ function removerEventoCalendar_(agId) {
       var ini = parseDataHora_(r.obj[AG.DATA], r.obj[AG.HORA]);
       if (ini) {
         var fim = new Date(ini.getTime() + (Number(r.obj[AG.DUR])||45) * 60000);
-        cal.getEvents(ini, fim).forEach(function(ev){ if (ev.getTitle().indexOf(r.obj[AG.NOME]) > -1) ev.deleteEvent(); });
+        cal.getEvents(ini, fim).forEach(function(ev){ if (idReservaDoEvento_(ev) === String(agId)) ev.deleteEvent(); });
       }
     }
     return true;
@@ -3149,8 +3231,14 @@ function removerEventoCalendar_(agId) {
 }
 
 // intervalos ocupados no Calendar para um dia (em minutos desde 00:00) — bloqueia slots
-function intervalosOcupadosCalendar_(data) {
-  var cal = getCalendar_(); if (!cal) return [];
+function idReservaDoEvento_(ev) {
+  var match = /(?:^|\n)Agendamento: ([A-Z0-9]+)\s*$/.exec(ev.getDescription() || '');
+  return match ? match[1] : '';
+}
+
+function intervalosOcupadosCalendar_(data, agendamentos) {
+  if (!getSecret_(PROP.CALENDAR_ID)) return [];
+  var cal = getCalendar_(); if (!cal) return null;
   try {
     var ini = parseDataHora_(data, '00:00'); if (!ini) return [];
     var fim = new Date(ini.getTime() + 24*3600*1000);
@@ -3158,10 +3246,14 @@ function intervalosOcupadosCalendar_(data) {
     // NÃO devem zerar a agenda — isso fazia o portal mostrar "sem horários" todo dia).
     // Folga/feriado de verdade agora é pela aba Bloqueios do painel. Só eventos COM
     // hora marcada (atendimentos reais) bloqueiam o intervalo deles.
+    var ids = new Set(agendamentos.map(function(a){ return String(a[AG.ID]); }));
     return cal.getEvents(ini, fim)
-      .filter(function(ev){ return !ev.isAllDayEvent(); })
-      .map(function(ev){ return { ini: minutosDoDia_(ev.getStartTime()), fim: minutosDoDia_(ev.getEndTime()) }; });
-  } catch (e) { logErro_('intervalosOcupadosCalendar', e); return []; }
+      // As reservas espelhadas já são consideradas pela planilha, com o profissional correto.
+      .filter(function(ev){ return !ev.isAllDayEvent() && !ids.has(idReservaDoEvento_(ev)); })
+      .map(function(ev){
+        return { ini:Math.max(0, (ev.getStartTime() - ini) / 60000), fim:Math.min(1440, (ev.getEndTime() - ini) / 60000) };
+      });
+  } catch (e) { logErro_('intervalosOcupadosCalendar', e); return null; }
 }
 
 // confirmação pós-agendamento (texto livre — cliente acabou de interagir, dentro da janela)
@@ -3218,7 +3310,6 @@ function parseDataHora_(data, horario) {
   var d = new Date(String(data).substring(0,10) + 'T' + hh + ':00');
   return isNaN(d.getTime()) ? null : d;
 }
-function minutosDoDia_(d) { return d.getHours()*60 + d.getMinutes(); }
 
 // ─── CONFIG / SERVIÇOS ──────────────────────────────────────────────────────
 function getConfig_() { var raw = getSecret_(PROP.CONFIG_JSON); var c; if (!raw) { c = defaultConfig_(); } else { try { c = JSON.parse(raw); } catch (e) { c = defaultConfig_(); } } if (!c.descontos) c.descontos = descontosDefault_(); if (!c.metas) c.metas = metasDefault_(); if (!c.fidelidade || c.fidelidade.janelaDias == null) c.fidelidade = fidelidadeDefault_(); if (!c.sorteio) c.sorteio = sorteioDefault_(); if (!c.projeto) c.projeto = { versao:'v15', modoDemo:true }; if (!c.produtos) c.produtos = []; return c; }

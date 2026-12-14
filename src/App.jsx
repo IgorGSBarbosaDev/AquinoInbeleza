@@ -7,6 +7,7 @@ import "./system-page.css";
 import "./business-pages.css";
 import FlyerPage from "./FlyerPage.jsx";
 import ClientMergeReview from "./ClientMergeReview.jsx";
+import { horariosDemo, valoresServico } from "./utils/bookingTerms.js";
 import {
   Card as ShadcnCard,
   CardAction as ShadcnCardAction,
@@ -102,7 +103,7 @@ const api = {
   metricasFinanceiras: (key, dias, signal) => api._post({ action: "metricas", key, dias, visao: "financeiro" }, signal),
   verificarCliente: (tel) => api._get({ action: "verificarCliente", tel }),
   meusAgendamentos: (tel) => api._get({ action: "meusAgendamentos", tel }),
-  slots:    (data, duracao) => api._get({ action: "slots", data, duracao }),
+  slotsManual: (key, params) => api._post({ action: "slotsAdmin", key, ...params }),
   agendar:  (payload) => api._post({ action: "agendamento", requestId: `req_${Date.now()}_${Math.random().toString(36).slice(2,9)}`, ...payload }),
   // v5: criação manual de agendamento pelo painel (origem admin → backend pula antecedência e sinal)
   agendarManual: (key, payload) => api._post({ action: "agendamento", origem: "admin", key, requestId: `adm_${Date.now()}_${Math.random().toString(36).slice(2,8)}`, ...payload }),
@@ -152,7 +153,7 @@ const api = {
   calendarioGet:    (key) => api._post({ action: "calendarioGet", key }),
   calendarioSalvar: (key, calendarId) => api._post({ action: "calendarioSalvar", key, calendarId }),
   // extensões de contrato (degradam p/ modo demo sem backend):
-  reagendar:     (agendamentoId, novoHorario, tel) => api._post({ action: "reagendar", agendamentoId, novoHorario, tel }),
+  reagendar:     (agendamentoId, novoHorario) => api._post({ action: "reagendar", agendamentoId, novoHorario, origem: "admin", key: adminKeyStore.get() }),
   enviarLembrete:(tel, clienteId) => api._post({ action: "enviarLembrete", tel, clienteId }),
   enviarSinal:   (tel, clienteId, valor) => api._post({ action: "enviarSinal", tel, clienteId, valor }),
   // F.5: campanha em lote — o painel envia as mensagens já renderizadas [{tel, texto}]
@@ -1942,31 +1943,82 @@ const FinanceiroPage = () => {
 // ─── AGENDA PAGE ──────────────────────────────────────────────────────────
 const NewAppointment = ({ onClose, time }) => {
   const toast = useToast();
-  const conf = useStore(configStore) || DEFAULT_CONFIG;
+  const live = useLive();
+  const configLocal = useStore(configStore) || DEFAULT_CONFIG;
+  const [catalogo, setCatalogo] = useState(null);
+  const [erroCatalogo, setErroCatalogo] = useState("");
+  const [consulta, setConsulta] = useState(null);
+  const [revisao, atualizarHorarios] = useState(0);
   const [error, setError] = useState("");
   const [novoEnviando, setNovoEnviando] = useState(false);
-  const [novoForm, setNovoForm] = useState({ nome:"", telefone:"", servId:"", barbeiro:"", data:"", hora:time || "" });
-  const setNF = (patch) => setNovoForm(f => ({ ...f, ...patch }));
+  const [novoForm, setNovoForm] = useState({ nome:"", telefone:"", servId:"", barbeiroId:"", data:"", hora:time || "" });
+  const setNF = patch => setNovoForm(f => ({ ...f, ...patch }));
+  const { servId, barbeiroId, data, hora } = novoForm;
+  const conf = ENV.hasBackend ? catalogo : configLocal;
+  const servicos = (conf?.servicos || []).filter(s => s.ativo !== false);
+  const sv = servicos.find(s => String(s.id) === servId);
+  const preview = sv && valoresServico(sv, barbeiroId);
+  const chave = JSON.stringify([data, servId, barbeiroId, revisao]);
+  const resposta = consulta?.chave === chave ? consulta : null;
+  const slots = ENV.hasBackend ? resposta?.slots || [] : preview && data ? horariosDemo(data, preview.duracao, conf) : [];
+  const cotacao = resposta?.cotacao;
+  const valores = cotacao || preview;
+
+  useEffect(() => {
+    if (!ENV.hasBackend) return;
+    let ativa = true;
+    api.getConfig().then(r => {
+      if (!r?.config || !Array.isArray(r.config.servicos)) throw new Error();
+      if (ativa) setCatalogo(r.config);
+    }).catch(() => {
+      if (ativa) setErroCatalogo("Não foi possível carregar o catálogo. Feche o formulário e tente novamente.");
+    });
+    return () => { ativa = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!ENV.hasBackend || !data || !servId) return;
+    let ativa = true;
+    api.slotsManual(adminKeyStore.get(), { data, barbeiroId, servicos:[{ id:servId }] }).then(r => {
+      if (!r?.cotacao || !Array.isArray(r.slots)) {
+        const error = r?.error === "Ação não reconhecida" ? "" : r?.error;
+        throw new Error(error || "O servidor precisa da atualização de horários por profissional.");
+      }
+      if (ativa) setConsulta({ chave, slots:r.slots, cotacao:r.cotacao });
+    }).catch(e => {
+      if (ativa) setConsulta({ chave, error:e.message || "Não foi possível consultar os horários." });
+    });
+    return () => { ativa = false; };
+  }, [chave, data, servId, barbeiroId]);
+
+  const mudarAgenda = patch => {
+    setError("");
+    setNF({ ...patch, hora:data && servId ? "" : hora });
+    atualizarHorarios(n => n + 1);
+  };
   const handleNovoSubmit = async () => {
     if (novoEnviando) return;
     setError("");
-    const sv = (conf.servicos||[]).find(s=>String(s.id)===String(novoForm.servId));
-    if (!novoForm.nome.trim() || !novoForm.telefone.trim() || !sv || !novoForm.data || !novoForm.hora) {
-      setError("Preencha nome, telefone, serviço, data e horário."); return;
+    if (!novoForm.nome.trim() || !novoForm.telefone.trim() || !sv || !data || !slots.includes(hora)) {
+      setError("Preencha nome, telefone, serviço, data e escolha um horário disponível."); return;
     }
     if (!ENV.hasBackend) { setError("O agendamento só pode ser salvo com o painel conectado."); return; }
+    if (!cotacao) return;
     setNovoEnviando(true);
     try {
       const r = await api.agendarManual(adminKeyStore.get(), {
         nome: novoForm.nome.trim(), telefone: novoForm.telefone.trim(),
-        data: novoForm.data, horario: novoForm.hora,
-        servico: { id: sv.id, nome: sv.nome, duracao: sv.duracao, preco: sv.preco },
-        barbeiro: novoForm.barbeiro || "",
+        data, horario: hora, servico: { id: sv.id }, barbeiroId,
+        cotacao: { preco:cotacao.preco, duracao:cotacao.duracao },
       });
-      if (r && (r.success || r.id)) {
-        toast(`Agendamento criado: ${novoForm.nome.trim()} · ${novoForm.data} ${novoForm.hora} ✓ (recarregue p/ ver na agenda)`, A.green, "check");
+      if (r?.success) {
+        toast(`Agendamento criado: ${novoForm.nome.trim()} · ${data} ${hora} ✓ (recarregue p/ ver na agenda)`, A.green, "check");
         onClose();
-      } else setError(r?.error || "Não foi possível criar o agendamento.");
+      } else {
+        setError(r?.error || "Não foi possível criar o agendamento.");
+        setNF({ hora:"" });
+        atualizarHorarios(n => n + 1);
+      }
     } catch(e){ setError("Falha de rede. Confira a conexão e tente novamente."); }
     setNovoEnviando(false);
   };
@@ -1975,27 +2027,38 @@ const NewAppointment = ({ onClose, time }) => {
     <AdminDialog title="Novo agendamento" variant="aq-form-dialog" onClose={onClose} busy={novoEnviando}>
       <form className="aq-booking-form" onSubmit={event => { event.preventDefault(); void handleNovoSubmit(); }}>
         <div className="aq-dialog-body">
-          <p className="aq-form-note">{ENV.hasBackend ? "Agendamento manual, sem cobrança de sinal." : "Em modo demonstração, o formulário pode ser preenchido para teste."}</p>
+          <p className="aq-form-note">{ENV.hasBackend
+            ? (live.perfil === "admin" ? "Agendamento manual, sem cobrança de sinal." : "O sinal segue as regras do agendamento online.")
+            : "Em modo demonstração, o formulário pode ser preenchido para teste."}</p>
           <div className="aq-form-grid">
             <label>Nome do cliente<input className="aq-input" name="nome" autoComplete="name" required value={novoForm.nome} onChange={event => setNF({ nome: event.target.value })}/></label>
             <label>Telefone / WhatsApp<input className="aq-input" type="tel" name="telefone" autoComplete="tel" required value={novoForm.telefone} onChange={event => setNF({ telefone: event.target.value })}/></label>
-            <label>Serviço<select className="aq-input" required value={novoForm.servId} onChange={event => setNF({ servId: event.target.value })}>
+            <label>Serviço<select className="aq-input" required value={servId} onChange={event => mudarAgenda({ servId: event.target.value })}>
               <option value="">Selecione um serviço</option>
-              {(conf.servicos || []).filter(item => item.ativo !== false).map(item => <option key={item.id} value={item.id}>{item.nome} · {item.duracao} min · {moneyBRL.format(item.preco)}</option>)}
+              {servicos.map(item => <option key={item.id} value={item.id}>{item.nome}</option>)}
             </select></label>
-            <label>Barbeiro (opcional)<select className="aq-input" value={novoForm.barbeiro} onChange={event => setNF({ barbeiro: event.target.value })}>
-              <option value="">Qualquer profissional</option>
-              {(conf.barbeiros || []).filter(item => item.ativo !== false).map(item => <option key={item.id} value={item.nome}>{item.nome}</option>)}
+            <label>Barbeiro (opcional)<select className="aq-input" value={barbeiroId} onChange={event => mudarAgenda({ barbeiroId: event.target.value })}>
+              <option value="">Sem profissional definido</option>
+              {(conf?.barbeiros || []).filter(item => item.ativo !== false).map(item => <option key={item.id} value={item.id}>{item.nome}</option>)}
             </select></label>
-            <label>Data<input className="aq-input" type="date" required value={novoForm.data} onChange={event => setNF({ data: event.target.value })}/></label>
-            <label>Horário<input className="aq-input" type="time" required value={novoForm.hora} onChange={event => setNF({ hora: event.target.value })}/></label>
+            <label>Data<input className="aq-input" type="date" required value={data} onChange={event => mudarAgenda({ data: event.target.value })}/></label>
+            <label>Horário<select className="aq-input" required value={slots.includes(hora) ? hora : ""} disabled={!slots.length} onChange={event => setNF({ hora: event.target.value })}>
+              <option value="">Selecione um horário</option>
+              {slots.map(h => <option key={h} value={h}>{h}</option>)}
+            </select></label>
           </div>
+          {valores && <p role="status">{moneyBRL.format(valores.preco)} · {valores.duracao} min</p>}
+          {ENV.hasBackend && !catalogo && !erroCatalogo && <p role="status">Carregando catálogo…</p>}
+          {erroCatalogo && <p role="alert" className="aq-form-error">{erroCatalogo}</p>}
+          {data && servId && ENV.hasBackend && !resposta && <p role="status">Consultando horários…</p>}
+          {resposta?.error && <p role="alert" className="aq-form-error">{resposta.error} <button className="aq-btn" type="button" onClick={() => atualizarHorarios(n => n + 1)}>Tentar novamente</button></p>}
+          {data && servId && (!ENV.hasBackend || resposta?.slots) && !slots.length && <p role="status">Sem horários disponíveis nessa data.</p>}
         </div>
         <div className="aq-dialog-footer">
           {error && <p role="alert" className="aq-form-error">{error}</p>}
           <div>
             <button className="aq-btn" type="button" onClick={onClose} disabled={novoEnviando}>Cancelar</button>
-            <button className="aq-btn aq-primary" type="submit" disabled={novoEnviando}>{novoEnviando ? "Agendando…" : "Criar agendamento"}</button>
+            <button className="aq-btn aq-primary" type="submit" disabled={novoEnviando || !slots.includes(hora)}>{novoEnviando ? "Agendando…" : "Criar agendamento"}</button>
           </div>
         </div>
       </form>
@@ -5268,27 +5331,44 @@ const ConfigPage = () => {
   const [serviceDialogOpen, setServiceDialogOpen] = useState(false);
   const [serviceForm, setServiceForm] = useState({ id:null, nome:"", preco:"", duracao:"", ativo:true });
   const [serviceFormError, setServiceFormError] = useState("");
+  const [profissionalDoServico, setProfissionalDoServico] = useState("");
   const [serviceToDelete, setServiceToDelete] = useState(null);
   const openServiceDialog = service => {
     setServiceForm(service
-      ? { id:service.id, nome:service.nome || "", preco:String(service.preco ?? ""), duracao:String(service.duracao ?? ""), ativo:service.ativo !== false }
-      : { id:null, nome:"", preco:"", duracao:"", ativo:true });
+      ? { id:service.id, nome:service.nome || "", preco:String(service.preco ?? ""), duracao:String(service.duracao ?? ""), ativo:service.ativo !== false, porProfissional:service.porProfissional || {} }
+      : { id:null, nome:"", preco:"", duracao:"", ativo:true, porProfissional:{} });
+    setProfissionalDoServico("");
     setServiceFormError("");
     setServiceDialogOpen(true);
   };
   const saveService = event => {
     event.preventDefault();
     if(!serviceForm.nome.trim()){ setServiceFormError("Informe o nome do serviço."); return; }
+    const porProfissional = {};
+    for (const b of barbeiros) {
+      const ajuste = serviceForm.porProfissional[b.id];
+      if (!ajuste) continue;
+      const campos = {};
+      if (ajuste.preco != null && ajuste.preco !== "") campos.preco = Number(ajuste.preco);
+      if (ajuste.duracao != null && ajuste.duracao !== "") campos.duracao = Number(ajuste.duracao);
+      if ((campos.preco != null && (!Number.isFinite(campos.preco) || campos.preco < 0)) ||
+          (campos.duracao != null && (!Number.isInteger(campos.duracao) || campos.duracao < 1 || campos.duracao > 1440))) {
+        setProfissionalDoServico(String(b.id));
+        setServiceFormError(`Confira o preço e a duração de ${b.nome}.`);
+        return;
+      }
+      if (Object.keys(campos).length) porProfissional[b.id] = campos;
+    }
     configStore.set(current => {
       const list = Array.isArray(current.servicos) ? current.servicos : [];
       if(serviceForm.id !== null) {
         return { ...current, servicos:list.map(service => service.id === serviceForm.id
-          ? { ...service, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||0, ativo:serviceForm.ativo }
+          ? { ...service, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||45, ativo:serviceForm.ativo, porProfissional }
           : service) };
       }
       const id = Math.max(0, ...list.map(service => Number(service.id)||0)) + 1;
       return { ...current, servicos:[...list, {
-        id, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||30, ativo:serviceForm.ativo,
+        id, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||30, ativo:serviceForm.ativo, porProfissional,
       }] };
     });
     setServiceDialogOpen(false);
@@ -5306,9 +5386,16 @@ const ConfigPage = () => {
   const [editId, setEditId] = useState(null);
   const [editNome, setEditNome] = useState("");
   const barbeiros = cfg.barbeiros || [];
+  const alterarAjuste = (campo, valor) => setServiceForm(form => ({
+    ...form,
+    porProfissional: {
+      ...form.porProfissional,
+      [profissionalDoServico]: { ...form.porProfissional[profissionalDoServico], [campo]:valor },
+    },
+  }));
   const addBarbeiro = () => {
     if(!novoBarbeiro.trim()){ toast("Informe o nome do barbeiro", A.amber, "warning"); return; }
-    const id = Math.max(0,...barbeiros.map(b=>b.id))+1;
+    const id = Math.max(Date.now(), ...barbeiros.map(b=>b.id)) + 1;
     configStore.set(c=>({...c, barbeiros:[...(c.barbeiros||[]),{ id, nome:novoBarbeiro.trim(), ativo:true }]}));
     setNovoBarbeiro("");
     toast(`Barbeiro "${novoBarbeiro.trim()}" adicionado`, A.green, "check");
@@ -5321,7 +5408,15 @@ const ConfigPage = () => {
   };
   const delBarbeiro = (id)=>{
     const b = barbeiros.find(x=>x.id===id);
-    configStore.set(c=>({...c,barbeiros:(c.barbeiros||[]).filter(x=>x.id!==id)}));
+    configStore.set(c => ({
+      ...c,
+      barbeiros:(c.barbeiros || []).filter(x => x.id !== id),
+      servicos:(c.servicos || []).map(service => {
+        if (!service.porProfissional?.[id]) return service;
+        const { [id]: removido, ...porProfissional } = service.porProfissional;
+        return { ...service, porProfissional };
+      }),
+    }));
     toast(`Barbeiro "${b?.nome||""}" removido`, A.textSec, "check");
   };
 
@@ -5854,6 +5949,35 @@ const ConfigPage = () => {
                 onChange={event=>setServiceForm(current=>({...current,duracao:event.target.value}))}/>
             </label>
           </div>
+          <fieldset className="aq-config-professional-terms">
+            <legend>Preço e duração por profissional</legend>
+            {barbeiros.length ? <>
+              <label className="aq-config-field">
+                <span>Profissional</span>
+                <select className="aq-config-input" value={profissionalDoServico} onChange={event => setProfissionalDoServico(event.target.value)}>
+                  <option value="">Selecione um profissional</option>
+                  {barbeiros.map(b => <option key={b.id} value={b.id}>{b.nome}{b.ativo === false ? " (inativo)" : ""}</option>)}
+                </select>
+              </label>
+              {profissionalDoServico && <div className="aq-form-grid">
+                <label className="aq-config-field">
+                  <span>Preço individual (R$)</span>
+                  <input className="aq-config-input" type="number" min="0" step="0.01"
+                    value={serviceForm.porProfissional[profissionalDoServico]?.preco ?? ""}
+                    onChange={event => alterarAjuste("preco", event.target.value)}/>
+                  <small>Padrão {moneyBRL.format(Number(serviceForm.preco) || 0)}</small>
+                </label>
+                <label className="aq-config-field">
+                  <span>Duração individual (min)</span>
+                  <input className="aq-config-input" type="number" min="1" max="1440" step="1"
+                    value={serviceForm.porProfissional[profissionalDoServico]?.duracao ?? ""}
+                    onChange={event => alterarAjuste("duracao", event.target.value)}/>
+                  <small>Padrão {Number(serviceForm.duracao) || (serviceForm.id === null ? 30 : 45)} min</small>
+                </label>
+              </div>}
+              <small>Deixe o campo em branco para usar o padrão do serviço.</small>
+            </> : <small>Cadastre um profissional em Barbeiros para definir valores individuais.</small>}
+          </fieldset>
           <label className="aq-config-checkbox">
             <input type="checkbox" checked={serviceForm.ativo} onChange={event=>setServiceForm(current=>({...current,ativo:event.target.checked}))}/>
             <span><strong>Serviço ativo</strong><small>Serviços inativos não aparecem no portal do cliente.</small></span>
