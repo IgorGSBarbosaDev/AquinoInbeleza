@@ -7,6 +7,7 @@ import "./system-page.css";
 import "./business-pages.css";
 import FlyerPage from "./FlyerPage.jsx";
 import ClientMergeReview from "./ClientMergeReview.jsx";
+import ResourceSettings from "./ResourceSettings.jsx";
 import { horariosDemo, valoresServico } from "./utils/bookingTerms.js";
 import {
   Card as ShadcnCard,
@@ -117,6 +118,8 @@ const api = {
   salvarConfig: (key, config) => api._post({ action: "salvarConfig", key, config }),
   // P1-1: lê a config rica do backend (fonte da verdade do portal) p/ o painel abrir sincronizado
   getConfig: () => api._get({ action: "getConfig" }),
+  recursosListar: signal => api._post({ action:"recursosListar", key:adminKeyStore.get() }, signal),
+  recursoSalvar: recurso => api._post({ action:"recursoSalvar", key:adminKeyStore.get(), recurso }),
   // F.3 blacklist + F.2 leitura da fila (admin — exigem ADMIN_KEY)
   clienteBloquear: (key, tel, bloquear) => api._post({ action: "clienteBloquear", key, tel, bloquear }),
   // v10: exclui o cliente do cadastro (agendamentos/financeiro ficam como histórico)
@@ -359,6 +362,15 @@ const DEFAULT_CONFIG = {
   produtos: [],
 };
 const configStore = makeStore("config", DEFAULT_CONFIG);
+
+function salvarRecursoDemo(recurso) {
+  const salvo = { ...recurso, versao:recurso.versao + 1 };
+  configStore.set(current => ({
+    ...current,
+    recursosDemo:[...(current.recursosDemo || []).filter(item => item.id !== salvo.id), salvo],
+  }));
+  return { success:true, recurso:salvo };
+}
 
 // Helpers de fidelidade — usados pelo painel E pela área do cliente (fonte única)
 const getFidelidade = () => {
@@ -676,6 +688,7 @@ const adaptDashboard = (r) => {
     valor: Number(a.preco) || 0,
     duracao: a.duracao || 45,
     intervalo: Number(a.intervalo) || 0,
+    recursos: a.recursos || [],
     clienteId: a.clienteId ?? null,
     sinalStatus: a.sinalStatus || "",   // v5: ''|pendente|pago|estornado
     obs: a.obs || "",
@@ -1423,6 +1436,7 @@ const SlotInfo = ({ slot }) => (
   <span className="aq-slot-info">
     <strong>{slot.nome === "—" ? slotStatus(slot)[0] : slot.nome}</strong>
     <small>{slot.servico}{slot.duracao ? ` · ${slot.duracao} min` : ""}</small>
+    {slot.recursos?.length > 0 && <small>Recursos {slot.recursos.join(", ")}</small>}
     {slot.intervalo > 0 && !["cancelado", "faltou"].includes(slot.status) && <small>Intervalo após atendimento: {slot.intervalo} min</small>}
     {slot.obs && <small>Obs. {slot.obs}</small>}
   </span>
@@ -2114,7 +2128,7 @@ const NewAppointment = ({ onClose, time }) => {
         const message = respostaSlots?.error === "Ação não reconhecida" ? "" : respostaSlots?.error;
         throw new Error(message || "O servidor precisa da atualização de horários por profissional.");
       }
-      if (ativa) setConsulta({ chave, slots:respostaSlots.slots, cotacao:respostaSlots.cotacao });
+      if (ativa) setConsulta({ chave, slots:respostaSlots.slots, cotacao:respostaSlots.cotacao, motivo:respostaSlots.motivo });
     }).catch(errorConsulta => {
       if (ativa) setConsulta({ chave, error:errorConsulta.message || "Não foi possível consultar os horários." });
     });
@@ -2281,7 +2295,7 @@ const NewAppointment = ({ onClose, time }) => {
         <span>{resposta.error}</span>
         <button className="aq-btn" type="button" onClick={() => { setErroEtapa(null); setConsulta(null); atualizarHorarios(revisaoAtual => revisaoAtual + 1); }}>Tentar novamente</button>
       </div>}
-      {data && servId && !carregandoHorarios && !resposta?.error && !slots.length && <p className="aq-booking-inline-note" role="status">Sem horários disponíveis nessa data. Volte para escolher outro dia.</p>}
+      {data && servId && !carregandoHorarios && !resposta?.error && !slots.length && <p className="aq-booking-inline-note" role="status">{resposta?.motivo || "Sem horários disponíveis nessa data."} Volte para escolher outro dia.</p>}
       <label>Horário<select ref={vincularCampo("hora")} className="aq-input" name="hora" required value={slots.includes(hora) ? hora : ""}
         disabled={carregandoHorarios || !!resposta?.error || !slots.length}
         aria-invalid={erroDoCampo("hora") || undefined}
@@ -2369,8 +2383,13 @@ const AgendaPage = ({ agendaState, setAgendaState, onNew, focusSlot, navigate })
     const hora = window.prompt("Reagendar — novo HORÁRIO (HH:MM):"); if (!hora) return;
     try {
       const r = await api.reagendar(s.id, { data, hora });
-      if (r && r.success) { setAgendaState(prev=>prev.map(x=>x.id===s.id?{...x,status:"cancelado"}:x)); toast(`${s.nome} reagendado p/ ${data} ${hora} ✓`, A.cyan, "calendar"); }
-      else toast((r&&r.error)||"Não foi possível reagendar", A.amber, "warning");
+      if (r?.success) {
+        setAgendaState(prev => r.naAgendaHoje
+          ? prev.map(x => x.id === s.id ? { ...x, hora:r.horario, status:r.status, recursos:r.recursos } : x)
+            .sort((a,b) => String(a.hora).localeCompare(String(b.hora)))
+          : prev.filter(x => x.id !== s.id));
+        toast(`${s.nome} reagendado para ${data} às ${hora}`, A.cyan, "calendar");
+      } else toast(r?.error || "Não foi possível reagendar", A.amber, "warning");
     } catch(e){ toast("Falha de rede ao reagendar", A.red, "warning"); }
   };
   const handleCancelar = async (s) => {
@@ -5530,7 +5549,7 @@ const ConfigPage = () => {
   const [tab, setTab] = useState("servicos");
   const groups = [
     { label:"Catálogo", items:[{id:"servicos",label:"Serviços & Preços"},{id:"barbeiros",label:"Barbeiros"},{id:"produtos",label:"Produtos"}] },
-    { label:"Agenda", items:[{id:"horarios",label:"Horários"},{id:"bloqueios",label:"Bloqueios"},{id:"operacao",label:"Operação"},{id:"agenda",label:"Google Agenda"}] },
+    { label:"Agenda", items:[{id:"horarios",label:"Horários"},{id:"recursos",label:"Recursos"},{id:"bloqueios",label:"Bloqueios"},{id:"operacao",label:"Operação"},{id:"agenda",label:"Google Agenda"}] },
     { label:"Comercial", items:[{id:"descontos",label:"Descontos"},{id:"metas",label:"Metas"}] },
     { label:"Negócio", items:[{id:"barbearia",label:"Barbearia"}] },
   ];
@@ -5762,7 +5781,7 @@ const ConfigPage = () => {
         return r;
       }
       const reason = r&&(r.error||r.erro);
-      setConfigSaveStatus({ state:"error", message:"O servidor recusou o salvamento." + (reason ? " (" + reason + "). Confira a chave de admin e tente novamente." : " Confira a chave de admin e tente novamente.") });
+      setConfigSaveStatus({ state:"error", message:reason || "O servidor recusou o salvamento. Confira a chave de admin e tente novamente." });
       toast(reason||"GAS recusou a chave admin", A.amber, "warning");
       return r || { success:false };
     } catch(e){
@@ -5838,7 +5857,7 @@ const ConfigPage = () => {
           ? { ...service, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||45, ativo:serviceForm.ativo, intervalo:Number(serviceForm.intervalo), porProfissional }
           : service) };
       }
-      const id = Math.max(0, ...list.map(service => Number(service.id)||0)) + 1;
+      const id = Math.max(Date.now(), ...list.map(service => Number(service.id)||0)) + 1;
       return { ...current, servicos:[...list, {
         id, nome:serviceForm.nome.trim(), preco:Number(serviceForm.preco)||0, duracao:Number(serviceForm.duracao)||30, ativo:serviceForm.ativo, intervalo:Number(serviceForm.intervalo), porProfissional,
       }] };
@@ -5848,6 +5867,11 @@ const ConfigPage = () => {
   };
   const excluirServico = () => {
     if(!serviceToDelete) return;
+    if (!ENV.hasBackend && (cfg.recursosDemo || []).some(r => r.servicoIds.includes(String(serviceToDelete.id)))) {
+      setServiceToDelete(null);
+      toast("Desvincule o serviço dos recursos antes de removê-lo do catálogo.", A.amber, "warning");
+      return;
+    }
     configStore.set(current => ({ ...current, servicos:(current.servicos||[]).filter(service => service.id !== serviceToDelete.id) }));
     setServiceToDelete(null);
     toast("Serviço removido localmente", A.textSec, "check");
@@ -5899,12 +5923,12 @@ const ConfigPage = () => {
           <h1>Configurações</h1>
           <p>{services.filter(service => service.ativo !== false).length} serviços ativos</p>
         </div>
-        {ENV.hasBackend && <Btn onClick={salvarConfigGAS} disabled={configSaveStatus.state === "pending"}>
+        {ENV.hasBackend && tab !== "recursos" && <Btn onClick={salvarConfigGAS} disabled={configSaveStatus.state === "pending"}>
           <Ico n="check" size={12} color="#fff"/>{configSaveStatus.state === "pending" ? "Enviando…" : "Salvar no servidor"}
         </Btn>}
       </header>
 
-      <div className="aq-config-persistence" data-state={
+      {tab !== "recursos" && <div className="aq-config-persistence" data-state={
         !ENV.hasBackend ? "local"
           : configSaveStatus.state === "pending" || configLoadStatus.state === "loading" ? "pending"
             : configSaveStatus.state === "error" || configLoadStatus.state === "error" ? "error"
@@ -5925,7 +5949,7 @@ const ConfigPage = () => {
           {ENV.hasBackend && configLoadStatus.state === "error" && <Btn variant="secondary" size="sm" onClick={loadConfig}>Tentar carregar novamente</Btn>}
           {ENV.hasBackend && configSaveStatus.state === "error" && <Btn variant="secondary" size="sm" onClick={salvarConfigGAS}>Tentar salvar novamente</Btn>}
         </div>
-      </div>
+      </div>}
 
       <div className="aq-config-layout">
         <label className="aq-config-mobile-picker">
@@ -5947,6 +5971,12 @@ const ConfigPage = () => {
         </nav>
         <section className="aq-config-content-pane" aria-labelledby="aq-config-active-title">
           <h2 id="aq-config-active-title" className="aq-config-visually-hidden" aria-live="polite">{activeTab.label}</h2>
+
+      {tab === "recursos" && <ResourceSettings
+        demo={ENV.hasBackend ? null : { recursos:cfg.recursosDemo || [], horarios:cfg.horarios, servicos:services }}
+        loadResources={api.recursosListar}
+        saveResource={ENV.hasBackend ? api.recursoSalvar : salvarRecursoDemo}
+      />}
 
       {/* SERVIÇOS */}
       {tab==="servicos"&&(

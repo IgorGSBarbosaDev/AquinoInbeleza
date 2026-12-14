@@ -788,6 +788,18 @@ button.aq-notification[data-unread="true"] { border-color: color-mix(in srgb, va
   border-top: 1px solid var(--aq-line);
 }
 .aq-config-block-copy { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.aq-config-panel .aq-resource-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  margin: 0;
+}
+.aq-config-panel .aq-resource-row > * { grid-area: auto; }
+.aq-resource-settings .aq-config-checkbox { min-height: 32px; align-items: center; }
+.aq-resource-settings .aq-config-time-range { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 480px) {
+  .aq-config-panel .aq-resource-row { grid-template-columns: 1fr auto; }
+  .aq-config-panel .aq-resource-row > .aq-config-block-copy { grid-column: 1 / -1; }
+  .aq-resource-row .aq-config-status { justify-self: start; }
+}
 .aq-config-status-line { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; color: var(--aq-muted); }
 .aq-config-calendar-content { display: grid; gap: 14px; min-width: 0; }
 .aq-config-instructions { padding: 12px; border: 1px solid var(--aq-line); border-radius: 9px; background: var(--aq-rail); color: var(--aq-muted); font-size: 13px; line-height: 1.5; }

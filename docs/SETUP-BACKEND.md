@@ -124,6 +124,50 @@ preserva as linhas anteriores. Se a coluna R já contém dados personalizados,
 ajuste a estrutura da planilha antes de habilitar a gravação. A atualização
 dispensa `setupSheets`, que limpa as abas existentes.
 
+## Recursos compartilhados (issue #9)
+
+Em **Configurações → Recursos**, cadastre ou edite salas, cadeiras e
+equipamentos. A capacidade representa o número de reservas simultâneas.
+O expediente aceita um intervalo por dia da semana no fuso da operação,
+com abertura e fechamento no mesmo dia. O formulário de cadastro começa com
+uma cópia do expediente da barbearia, que pode ser ajustada por recurso.
+Vincule os serviços compatíveis pelo catálogo. É possível guardar um recurso
+inativo ou sem vínculos. Em demonstração, o cadastro fica no navegador.
+
+No painel conectado, **Salvar recurso** grava diretamente no servidor.
+`recursosListar` e `recursoSalvar` são ações POST para administradores e
+usam o mesmo token, chave e controle de acesso das demais ações do painel.
+Cada recurso ocupa uma Script Property `AQ_RECURSO_<uuid>` e tem
+`id`, `nome`, `ativo`, `capacidade`, sete `horarios` no formato
+`{ dia, fechado, abre, fecha }`, `servicoIds` (IDs do catálogo em texto)
+e `versao` (0 na criação). Reenvios iguais são aceitos e uma edição
+concorrente exige recarregar. O cadastro de recursos funciona em instalações
+existentes sem mudanças nas abas. Para remover um serviço do catálogo,
+desvincule-o de todos os recursos, inclusive inativos.
+
+### Disponibilidade e ocupação
+
+Um serviço vinculado exige um recurso compatível e ativo. Para um agendamento
+com vários serviços, o servidor reserva um recurso para cada necessidade e
+reutiliza o mesmo recurso quando ele atende a mais de um serviço. Cada recurso
+alocado ocupa uma unidade de capacidade pela duração total da reserva, mais
+a folga determinada pela regra da issue #10. A capacidade é compartilhada
+entre profissionais. Serviços sem vínculos continuam agendáveis.
+
+A consulta e a gravação verificam todo o intervalo, inclusive a folga. A
+ocupação é gravada sob a trava da agenda. A remarcação procura uma alocação
+para os serviços exigidos na reserva original e preserva preço, duração e
+folga. Cancelamentos, faltas e expirações de sinal que cancelam a reserva
+liberam capacidade. O painel exibe o nome registrado na reserva.
+
+A primeira gravação com recurso prepara a coluna T (`RecursosReserva`)
+quando ela está vazia. Se a coluna tiver dados ou outro cabeçalho, a reserva
+é recusada até ajustar a planilha. Reservas anteriores à alocação de recursos
+continuam com a ocupação original por profissional. Alterações de vínculo,
+status e expediente valem para novas consultas e remarcações. A redução de
+capacidade exige liberar as reservas em aberto do dia atual e futuras que
+já usam o recurso.
+
 ## Ações implementadas
 - GET: `ping`, `getConfig`, `listarServicos`, `verificarCliente`, `slots`,
   `meusAgendamentos`, verificação de webhook (`hub.challenge`).

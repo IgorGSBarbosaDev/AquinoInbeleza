@@ -52,7 +52,7 @@ var HEADERS = {
 
 // Índices de coluna (0-based) — espelham os mnemônicos do master
 var CLI = { ID:0, TEL:1, NOME:2, ABREV:3, ULTIMO_AG:4, TOTAL:5, INTERVALO:6, NASC:7, ULTIMO_LEM:8, EMAIL:9, DEP:10, FOTO:11, BLOQ:12, PONTOS:13, MESCLADO:14, ORIGEM:15, INDICADOR_ID:16, ORIGEM_EM:17, CODIGO_INDICACAO:18, INDICACAO_EM:19 };
-var AG  = { ID:0, NOME:1, ABREV:2, TEL:3, CLI_ID:4, SERV:5, DUR:6, DATA:7, HORA:8, PRECO:9, STATUS:10, CRIADO:11, SINAL:12, BARBEIRO:13, PARA:14, OBS:15, PRESENCA_HIST:16, BARBEIRO_ID:17, INTERVALO:18 };
+var AG  = { ID:0, NOME:1, ABREV:2, TEL:3, CLI_ID:4, SERV:5, DUR:6, DATA:7, HORA:8, PRECO:9, STATUS:10, CRIADO:11, SINAL:12, BARBEIRO:13, PARA:14, OBS:15, PRESENCA_HIST:16, BARBEIRO_ID:17, INTERVALO:18, RECURSOS:19 };
 var MP_ = { ID:0, TS:1, TIPO:2, DESTINO:3, CONTEUDO:4, TENTATIVAS:5, ERRO:6, STATUS:7, CATEGORIA:8 };
 var PREFERENCIAS_PADRAO = { atendimento_whatsapp:true, atendimento_email:true, avaliacao_whatsapp:true, marketing_whatsapp:false };
 
@@ -394,7 +394,8 @@ function seedDadosReais() {
     sorteio: sorteioDefault_(),
     barbeiros: [ { id:1, nome:'Vinícius Aquino', ativo:true } ]
   };
-  var r = actionSalvarConfig_({ config: cfg });
+  var r = comLockOperacao_(function(){ return actionSalvarConfig_({ config: cfg }); });
+  if (!r.success) return r;
   // v12: garante o cupom ANIV10 no motor de cupons — o bot promete "ANIV10 = 10%"
   // na mensagem de aniversário; sem esta linha o código não seria resgatável na comanda.
   try {
@@ -485,13 +486,15 @@ function doPost(e) {
       case 'validarSenha':     return requireRole_(body, 'dashboard',       function(perfil){ return actionDashboard_(perfil); });
       case 'morningBriefing':  return requireRole_(body, 'morningBriefing', function(){ return actionMorningBriefing_(); });
       case 'metricas':         return requireRole_(body, 'metricas',        function(){ return actionMetricas_(body); });
-      case 'salvarConfig':     return requireRole_(body, 'salvarConfig',    function(){ return actionSalvarConfig_(body); });
-      case 'servicoCreate':    return requireRole_(body, 'servicoCreate',   function(){ return actionServicoCreate_(body); });
-      case 'servicoUpdate':    return requireRole_(body, 'servicoUpdate',   function(){ return actionServicoUpdate_(body); });
-      case 'servicoDelete':    return requireRole_(body, 'servicoDelete',   function(){ return actionServicoDelete_(body); });
-      case 'barbeiroCreate':   return requireRole_(body, 'barbeiroCreate',  function(){ return actionBarbeiroCreate_(body); });
-      case 'barbeiroUpdate':   return requireRole_(body, 'barbeiroUpdate',  function(){ return actionBarbeiroUpdate_(body); });
-      case 'barbeiroDelete':   return requireRole_(body, 'barbeiroDelete',  function(){ return actionBarbeiroDelete_(body); });
+      case 'salvarConfig':     return requireRole_(body, 'salvarConfig',    function(){ return comLockOperacao_(function(){ return actionSalvarConfig_(body); }); });
+      case 'servicoCreate':    return requireRole_(body, 'servicoCreate',   function(){ return comLockOperacao_(function(){ return actionServicoCreate_(body); }); });
+      case 'servicoUpdate':    return requireRole_(body, 'servicoUpdate',   function(){ return comLockOperacao_(function(){ return actionServicoUpdate_(body); }); });
+      case 'servicoDelete':    return requireRole_(body, 'servicoDelete',   function(){ return comLockOperacao_(function(){ return actionServicoDelete_(body); }); });
+      case 'barbeiroCreate':   return requireRole_(body, 'barbeiroCreate',  function(){ return comLockOperacao_(function(){ return actionBarbeiroCreate_(body); }); });
+      case 'barbeiroUpdate':   return requireRole_(body, 'barbeiroUpdate',  function(){ return comLockOperacao_(function(){ return actionBarbeiroUpdate_(body); }); });
+      case 'barbeiroDelete':   return requireRole_(body, 'barbeiroDelete',  function(){ return comLockOperacao_(function(){ return actionBarbeiroDelete_(body); }); });
+      case 'recursosListar':   return requireRole_(body, 'recursosListar',  function(){ return comLockOperacao_(actionRecursosListar_); });
+      case 'recursoSalvar':    return requireRole_(body, 'recursoSalvar',   function(){ return comLockOperacao_(function(){ return actionRecursoSalvar_(body); }); });
       case 'clienteBloquear':  return requireRole_(body, 'clienteBloquear', function(){ return comLockOperacao_(function(){ return actionClienteBloquear_(body); }); });
       case 'clienteExcluir':   return requireRole_(body, 'clienteExcluir',  function(){ return comLockOperacao_(function(){ return actionClienteExcluir_(body); }); });
       case 'clienteIndicacaoResumo': return requireAdmin_(body, function(){ return actionClienteIndicacaoResumo_(body); });
@@ -559,6 +562,8 @@ var RBAC = {
   servicoCreate:   ['admin'],
   servicoUpdate:   ['admin'],
   servicoDelete:   ['admin'],
+  recursosListar:  ['admin'],
+  recursoSalvar:   ['admin'],
   campanha:        ['admin'],   // F.5: disparo de campanha em lote
   enviarLembrete:  ['admin','recepcao'],
   enviarSinal:     ['admin','recepcao'],
@@ -1187,7 +1192,7 @@ function profissionalReserva_(b, cfg) {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-function cotacaoReserva_(b, cfg, profissional, manual) {
+function cotacaoReserva_(b, cfg, profissional, manual, exigencias) {
   var lista = Array.isArray(b.servicos) && b.servicos.length ? b.servicos : [
     typeof b.servico === 'object' && b.servico ? b.servico :
       { nome:b.servico, preco:b.preco || b.valor, duracao:b.duracao },
@@ -1203,6 +1208,7 @@ function cotacaoReserva_(b, cfg, profissional, manual) {
       ? { nome:item.nome, preco:item.preco, duracao:item.duracao, intervalo:0 }
       : null;
     if (!manual && servico.ativo === false) return null;
+    if (exigencias) exigencias.add(String(servico.id));
     var ajuste = profissional && (servico.porProfissional || {})[profissional.id];
     return {
       nome:servico.nome,
@@ -1227,26 +1233,25 @@ function celulaAgenda_(v, formato) {
   return v instanceof Date ? Utilities.formatDate(v, tz_(), formato) : String(v || '');
 }
 
-function agendaDoDia_(data, cfg, profissional, ignorarId) {
+function agendaDoDia_(data, cfg, profissional, ignorarId, recursos, exigencias) {
   var dia = /^\d{4}-\d{2}-\d{2}$/.test(data) && parseDataHora_(data, '00:00');
   if (!dia || celulaAgenda_(dia, 'yyyy-MM-dd') !== data) return { fechado:true };
   var expediente = (cfg.horarios || []).find(function(h){ return h.dia === diaSemana_(data); });
   var fechado = !expediente || expediente.fechado || !/^\d{1,2}:\d{2}$/.test(expediente.abre) || !/^\d{1,2}:\d{2}$/.test(expediente.fecha);
   if (fechado) return { fechado:true };
   var ags = getAgendamentos_();
-  var ocupados = ags.filter(function(a){
-    if (String(a[AG.ID]) === String(ignorarId || '') || celulaAgenda_(a[AG.DATA], 'yyyy-MM-dd') !== data ||
-        a[AG.STATUS] === STATUS.CANCELADO || a[AG.STATUS] === STATUS.FALTOU) return false;
+  var reservasDia = ags.filter(function(a){
+    return String(a[AG.ID]) !== String(ignorarId || '') && celulaAgenda_(a[AG.DATA], 'yyyy-MM-dd') === data &&
+      a[AG.STATUS] !== STATUS.CANCELADO && a[AG.STATUS] !== STATUS.FALTOU;
+  });
+  var ocupados = reservasDia.filter(function(a){
     if (!profissional) return true;
     if (a[AG.BARBEIRO_ID]) return String(a[AG.BARBEIRO_ID]) === String(profissional.id);
     // Nomes antigos reconhecidos ainda indicam o profissional. Sem vínculo confiável, o bloqueio é geral.
     var nome = nomeProfissional_(a[AG.BARBEIRO]);
     return nome === nomeProfissional_(profissional.nome) ||
       !(cfg.barbeiros || []).some(function(p){ return nomeProfissional_(p.nome) === nome; });
-  }).map(function(a){
-    var ini = toMin_(celulaAgenda_(a[AG.HORA], 'HH:mm'));
-    return { ini:ini, fim:ini + (Number(a[AG.DUR]) || 45) + (Number(a[AG.INTERVALO]) || 0) };
-  });
+  }).map(ocupacaoReserva_);
   var bloqueios = bloqueiosDoDia_(data);
   if (!bloqueios) return { erro:'Não foi possível verificar os bloqueios da agenda. Tente novamente.' };
   var eventos = intervalosOcupadosCalendar_(data, ags);
@@ -1256,10 +1261,12 @@ function agendaDoDia_(data, cfg, profissional, ignorarId) {
     abre:toMin_(expediente.abre), fecha:toMin_(expediente.fecha),
     passo:Number.isInteger(passo) && passo > 0 ? passo : 15,
     ocupados:ocupados.concat(bloqueios, eventos),
+    recursos:exigencias && exigencias.length ? recursosDoDia_(data, recursos, reservasDia) : [],
+    exigencias:exigencias || [],
   };
 }
 
-function horarioDisponivel_(agenda, data, horario, duracao, cfg, manual, agora, intervalo) {
+function horarioDisponivel_(agenda, data, horario, duracao, cfg, manual, agora, intervalo, resultado) {
   if (agenda.fechado || !/^([01]\d|2[0-3]):[0-5]\d$/.test(horario)) return false;
   if (!manual) {
     var op = cfg.operacao || {};
@@ -1268,9 +1275,82 @@ function horarioDisponivel_(agenda, data, horario, duracao, cfg, manual, agora, 
         inicio > agora + (Number(op.antecedenciaMaxDias) || 60) * 86400000) return false;
   }
   var ini = toMin_(horario), fim = ini + duracao + (Number(intervalo) || 0);
-  return ini >= agenda.abre && fim <= agenda.fecha &&
+  if (!(ini >= agenda.abre && fim <= agenda.fecha &&
     (ini - agenda.abre) % agenda.passo === 0 &&
-    !agenda.ocupados.some(function(i){ return ini < i.fim && fim > i.ini; });
+    !agenda.ocupados.some(function(i){ return ini < i.fim && fim > i.ini; }))) return false;
+  var alocacao = alocarRecursos_(agenda, ini, fim);
+  if (resultado) Object.assign(resultado, alocacao);
+  return !alocacao.motivo;
+}
+
+function ocupacaoReserva_(a) {
+  var ini = toMin_(celulaAgenda_(a[AG.HORA], 'HH:mm'));
+  return { ini:ini, fim:ini + (Number(a[AG.DUR]) || 45) + (Number(a[AG.INTERVALO]) || 0) };
+}
+
+function temColunaRecursos_() {
+  var sh = sheet_(SHEETS.AGENDAMENTOS);
+  return sh.getMaxColumns() > AG.RECURSOS && sh.getRange(1, AG.RECURSOS + 1).getValue() === 'RecursosReserva';
+}
+
+function alocacaoDaLinha_(a) {
+  return a[AG.RECURSOS] ? JSON.parse(a[AG.RECURSOS]) : { servicoIds:[], recursos:[] };
+}
+
+function recursosDoDia_(data, recursos, reservas) {
+  var ocupacoes = new Map();
+  if (temColunaRecursos_()) reservas.forEach(function(a){
+    var ocupacao = ocupacaoReserva_(a);
+    alocacaoDaLinha_(a).recursos.forEach(function(r){
+      if (!ocupacoes.has(r.id)) ocupacoes.set(r.id, []);
+      ocupacoes.get(r.id).push(ocupacao);
+    });
+  });
+  var dia = diaSemana_(data);
+  return recursos.filter(function(r){ return r.ativo; }).sort(function(a,b){ return a.id.localeCompare(b.id); }).map(function(r){
+    return { id:r.id, nome:r.nome, servicoIds:r.servicoIds, capacidade:r.capacidade,
+      expediente:r.horarios.find(function(h){ return h.dia === dia; }), ocupados:ocupacoes.get(r.id) || [] };
+  });
+}
+
+function recursoTemVaga_(recurso, ini, fim) {
+  var eventos = [];
+  recurso.ocupados.forEach(function(i){
+    if (i.ini < fim && i.fim > ini) {
+      eventos.push([Math.max(ini, i.ini), 1], [Math.min(fim, i.fim), -1]);
+    }
+  });
+  eventos.sort(function(a,b){ return a[0] - b[0] || a[1] - b[1]; });
+  var ocupacao = 0;
+  return !eventos.some(function(e){ ocupacao += e[1]; return ocupacao >= recurso.capacidade; });
+}
+
+function alocarRecursos_(agenda, ini, fim) {
+  if (!agenda.exigencias.length) return { recursos:[] };
+  var ativos = agenda.recursos;
+  var abertos = ativos.filter(function(r){
+    var exp = r.expediente;
+    return exp && !exp.fechado && ini >= toMin_(exp.abre) && fim <= toMin_(exp.fecha);
+  });
+  var livres = abertos.filter(function(r){ return recursoTemVaga_(r, ini, fim); });
+  var escolhidos = new Map();
+  for (var id of agenda.exigencias) {
+    var compativel = function(r){ return r.servicoIds.indexOf(id) !== -1; };
+    var recurso = Array.from(escolhidos.values()).find(compativel) || livres.find(compativel);
+    if (!recurso) {
+      if (!ativos.some(compativel)) return { motivo:'Nenhum recurso ativo é compatível com o serviço.' };
+      if (!abertos.some(compativel)) return { motivo:'O recurso compatível está fora do expediente nesse horário.' };
+      return { motivo:'Os recursos compatíveis atingiram a capacidade nesse horário.' };
+    }
+    escolhidos.set(recurso.id, recurso);
+  }
+  return { recursos:Array.from(escolhidos.values()).map(function(r){ return { id:r.id, nome:r.nome }; }) };
+}
+
+function exigenciasRecursos_(recursos, ids) {
+  return Array.from(ids).filter(function(id){
+    return recursos.some(function(r){ return r.servicoIds.indexOf(id) !== -1; });
+  });
 }
 
 function profissionalDaLinha_(r, cfg) {
@@ -1285,6 +1365,7 @@ function actionSlots_(p, manual) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) return respostaErro_('dados_invalidos');
   var cfg = getConfig_();
   var profissional, cotacao = null;
+  var recursos = listarRecursos_(), idsServicos = new Set(), exigencias;
   if (p.agendamentoId) {
     var r = findRow_(SHEETS.AGENDAMENTOS, AG.ID, p.agendamentoId);
     if (!r || !telLimpo_(p.tel) || telLimpo_(r.obj[AG.TEL]) !== telLimpo_(p.tel)) return respostaErro_('nao_autorizado');
@@ -1292,6 +1373,7 @@ function actionSlots_(p, manual) {
     profissional = profissionalDaLinha_(r.obj, cfg);
     cotacao = { preco:Number(r.obj[AG.PRECO]) || 0, duracao:Number(r.obj[AG.DUR]) || 45 };
     if (Number(r.obj[AG.INTERVALO])) cotacao.intervalo = Number(r.obj[AG.INTERVALO]);
+    if (temColunaRecursos_()) exigencias = alocacaoDaLinha_(r.obj).servicoIds;
   } else {
     profissional = profissionalReserva_(p, cfg);
     if (profissional === undefined) return respostaErro_('barbeiro_invalido');
@@ -1299,20 +1381,24 @@ function actionSlots_(p, manual) {
       try { p.servicos = JSON.parse(p.servicos); } catch (e) { return respostaErro_('servico_invalido'); }
     }
     if (p.servicos != null || p.servico != null || profissional) {
-      cotacao = cotacaoReserva_(p, cfg, profissional, manual);
+      cotacao = cotacaoReserva_(p, cfg, profissional, manual, idsServicos);
       if (!cotacao) return respostaErro_('servico_invalido');
     }
   }
   // Consultas legadas sem serviço ou profissional continuam aceitas.
   var duracao = cotacao ? cotacao.duracao : Math.max(1, parseInt(p.duracao, 10) || 45);
-  var agenda = agendaDoDia_(data, cfg, profissional, p.agendamentoId);
+  var agenda = agendaDoDia_(data, cfg, profissional, p.agendamentoId, recursos, exigencias || exigenciasRecursos_(recursos, idsServicos));
   if (agenda.erro) return { success:false, error:agenda.erro };
-  var slots = [], agora = Date.now();
+  var slots = [], agora = Date.now(), motivo;
   for (var t = agenda.abre; t + duracao <= agenda.fecha; t += agenda.passo) {
     var hora = fromMin_(t);
-    if (horarioDisponivel_(agenda, data, hora, duracao, cfg, manual, agora, cotacao && cotacao.intervalo)) slots.push(hora);
+    var resultado = {};
+    if (horarioDisponivel_(agenda, data, hora, duracao, cfg, manual, agora, cotacao && cotacao.intervalo, resultado)) slots.push(hora);
+    else motivo = resultado.motivo || motivo;
   }
-  return { slots:slots, fechado:!!agenda.fechado, cotacao:cotacao };
+  var resposta = { slots:slots, fechado:!!agenda.fechado, cotacao:cotacao };
+  if (!slots.length && motivo) resposta.motivo = motivo;
+  return resposta;
 }
 
 function actionMeusAgendamentos_(p) {
@@ -1381,7 +1467,8 @@ function gravarAgendamento_(b) {
   var cfg = getConfig_();
   var profissional = profissionalReserva_(b, cfg);
   if (profissional === undefined) return respostaErro_('barbeiro_invalido');
-  var cotacao = cotacaoReserva_(b, cfg, profissional, ehAdminManual);
+  var idsServicos = new Set();
+  var cotacao = cotacaoReserva_(b, cfg, profissional, ehAdminManual, idsServicos);
   if (!cotacao) return respostaErro_('servico_invalido');
   var servico = cotacao.servico, duracao = cotacao.duracao, preco = cotacao.preco;
   if (b.cotacao && (Number(b.cotacao.preco) !== preco || Number(b.cotacao.duracao) !== duracao || (b.cotacao.intervalo != null && Number(b.cotacao.intervalo) !== cotacao.intervalo))) {
@@ -1399,19 +1486,23 @@ function gravarAgendamento_(b) {
     if (!indicador || (cliBloq && cliBloq.obj) || ehAdminManual || indicador.clienteId === (cliBloq && cliBloq.obj[CLI.ID]))
       return respostaErro_((cliBloq && cliBloq.obj) ? 'indicacao_apenas_novo_cadastro' : 'codigo_indicacao_invalido');
   }
-  var agenda = agendaDoDia_(data, cfg, profissional);
+  var recursos = listarRecursos_();
+  var exigencias = exigenciasRecursos_(recursos, idsServicos);
+  var agenda = agendaDoDia_(data, cfg, profissional, null, recursos, exigencias);
   if (agenda.erro) return { success:false, error:agenda.erro };
-  if (!horarioDisponivel_(agenda, data, horario, duracao, cfg, ehAdminManual, Date.now(), cotacao.intervalo)) {
-    return { success:false, error:'Horário não disponível' };
+  var alocacao = {};
+  if (!horarioDisponivel_(agenda, data, horario, duracao, cfg, ehAdminManual, Date.now(), cotacao.intervalo, alocacao)) {
+    return { success:false, error:alocacao.motivo ? 'Horário não disponível. ' + alocacao.motivo : 'Horário não disponível' };
   }
 
   var planilha = sheet_(SHEETS.AGENDAMENTOS);
-  var colunaId = AG.INTERVALO + 1;
+  var colunaId = (exigencias.length ? AG.RECURSOS : AG.INTERVALO) + 1;
   if (planilha.getMaxColumns() < colunaId) {
     var ultima = planilha.getMaxColumns();
     planilha.insertColumnsAfter(ultima, colunaId - ultima);
   }
   var colunasReserva = [[AG.BARBEIRO_ID + 1, 'BarbeiroID'], [AG.INTERVALO + 1, 'IntervaloMin']];
+  if (exigencias.length) colunasReserva.push([AG.RECURSOS + 1, 'RecursosReserva']);
   for (var c = 0; c < colunasReserva.length; c++) {
     var coluna = colunasReserva[c][0], titulo = colunasReserva[c][1];
     var valorCabecalho = planilha.getRange(1, coluna).getValue();
@@ -1432,11 +1523,13 @@ function gravarAgendamento_(b) {
     servico:servico, duracao:duracao, preco:preco };
   var clienteObj = findClienteByTel_(tel);
   var exigeSinal = !ehAdminManual && preco > 0 && deveExigirSinal_(clienteObj ? clienteObj.obj : null, ag);
-  planilha.appendRow([
+  var linha = [
     id, sanitizar_(nome), sanitizar_(abrev), tel, cli.id, sanitizar_(servico),
     duracao, data, horario, preco, exigeSinal ? STATUS.AGUARDANDO : STATUS.CONFIRMADO,
     nowISO_(), exigeSinal ? 'pendente' : '', barbeiro, para, observacao, '', profissional ? profissional.id : '', cotacao.intervalo || 0,
-  ]);
+  ];
+  if (exigencias.length) linha.push(JSON.stringify({ servicoIds:exigencias, recursos:alocacao.recursos }));
+  planilha.appendRow(linha);
   return { success:true, agendamento:ag, clienteId:cli.id, exigeSinal:exigeSinal };
 }
 
@@ -1595,21 +1688,38 @@ function actionReagendar_(b) {
     var hora = novo.hora || b.horario || b.hora || celulaAgenda_(r.obj[AG.HORA], 'HH:mm');
     var duracao = Number(r.obj[AG.DUR]) || 45;
     var cfg = getConfig_();
-    var agenda = agendaDoDia_(data, cfg, profissionalDaLinha_(r.obj, cfg), id);
+    var exigencias = temColunaRecursos_() ? alocacaoDaLinha_(r.obj).servicoIds : [];
+    var agenda = agendaDoDia_(data, cfg, profissionalDaLinha_(r.obj, cfg), id, listarRecursos_(), exigencias);
     if (agenda.erro) return { success:false, error:agenda.erro };
-    if (!horarioDisponivel_(agenda, data, hora, duracao, cfg, perfil === 'admin', Date.now(), r.obj[AG.INTERVALO])) {
-      return { success:false, error:'Horário não disponível' };
+    var alocacao = {};
+    if (!horarioDisponivel_(agenda, data, hora, duracao, cfg, perfil === 'admin', Date.now(), r.obj[AG.INTERVALO], alocacao)) {
+      return { success:false, error:alocacao.motivo ? 'Horário não disponível. ' + alocacao.motivo : 'Horário não disponível' };
     }
 
     removerEventoCalendar_(id);
-    setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.DATA, data);
-    setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.HORA, hora);
     // O sinal pendente e os valores aceitos continuam vinculados à mesma reserva.
+    if (exigencias.length) {
+      var trecho = r.obj.slice(AG.DATA, AG.RECURSOS + 1);
+      trecho[0] = data;
+      trecho[AG.HORA - AG.DATA] = hora;
+      trecho[AG.RECURSOS - AG.DATA] = JSON.stringify({ servicoIds:exigencias, recursos:alocacao.recursos });
+      if (r.obj[AG.STATUS] !== STATUS.AGUARDANDO) trecho[AG.STATUS - AG.DATA] = STATUS.CONFIRMADO;
+      sheet_(SHEETS.AGENDAMENTOS).getRange(r.rowIndex, AG.DATA + 1, 1, trecho.length).setValues([trecho]);
+    } else {
+      setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.DATA, data);
+      setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.HORA, hora);
+      if (r.obj[AG.STATUS] !== STATUS.AGUARDANDO) setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.STATUS, STATUS.CONFIRMADO);
+    }
     if (r.obj[AG.STATUS] !== STATUS.AGUARDANDO) {
-      setCell_(SHEETS.AGENDAMENTOS, r.rowIndex, AG.STATUS, STATUS.CONFIRMADO);
       criarEventoCalendar_(id, data, hora, duracao, r.obj[AG.NOME], r.obj[AG.SERV], r.obj[AG.TEL], b.email || '');
     }
-    return { success:true, id:id, data:data, horario:hora };
+    var resposta = { success:true, id:id, data:data, horario:hora };
+    if (perfil) {
+      resposta.naAgendaHoje = data === hojeISO_();
+      resposta.status = r.obj[AG.STATUS] === STATUS.AGUARDANDO ? STATUS.AGUARDANDO : STATUS.CONFIRMADO;
+      resposta.recursos = alocacao.recursos.map(function(item){ return item.nome; });
+    }
+    return resposta;
   });
 }
 
@@ -2111,6 +2221,7 @@ function actionBloqueioRemover_(b) {
 function actionDashboard_(perfil) {
   perfil = perfil || 'admin';
   var ags = getAgendamentos_();
+  var temRecursos = temColunaRecursos_();
   var hoje = hojeISO_();
   var doDia = ags.filter(function(a){ return a[AG.DATA] === hoje; });
   var faturadoHoje = doDia.filter(function(a){ return a[AG.STATUS]===STATUS.REALIZADO; })
@@ -2151,7 +2262,8 @@ function actionDashboard_(perfil) {
     permissoes: { editarConfig: perfil==='admin', verMetricas: perfil!=='barbeiro', editarServicos: perfil==='admin' },
     clientes: clientes, // front (MUDANÇA 1): if (d.clientes) setAdminAuth(true)
     kpis: { agendamentosHoje:doDia.length, confirmados:doDia.filter(function(a){return a[AG.STATUS]===STATUS.CONFIRMADO;}).length, faturadoHoje:faturadoHoje, totalClientes:clientes.length },
-    agenda: doDia.map(function(a){ return { id:a[AG.ID], clienteId:a[AG.CLI_ID]||null, horario:a[AG.HORA], nome:a[AG.NOME], servico:a[AG.SERV], status:a[AG.STATUS], duracao:Number(a[AG.DUR])||45, intervalo:Number(a[AG.INTERVALO])||0, preco:Number(a[AG.PRECO])||0, sinalStatus:a[AG.SINAL]||'', obs:a[AG.OBS]||'' }; }),
+    agenda: doDia.map(function(a){ return { id:a[AG.ID], clienteId:a[AG.CLI_ID]||null, horario:a[AG.HORA], nome:a[AG.NOME], servico:a[AG.SERV], status:a[AG.STATUS], duracao:Number(a[AG.DUR])||45, intervalo:Number(a[AG.INTERVALO])||0, preco:Number(a[AG.PRECO])||0, sinalStatus:a[AG.SINAL]||'', obs:a[AG.OBS]||'',
+      recursos:temRecursos ? alocacaoDaLinha_(a).recursos.map(function(r){ return r.nome; }) : [] }; }),
   };
 }
 
@@ -2471,6 +2583,8 @@ function actionSalvarConfig_(b) {
     });
   });
   if (!ajustesValidos) return { success:false, error:'Confira os preços, as durações e os intervalos dos serviços.' };
+  var erroVinculo = erroServicosVinculados_(cfg.servicos);
+  if (erroVinculo) return erroVinculo;
 
   // Shape RICO do nosso admin: { barbearia, servicos, horarios, operacao }
   saveConfig_(cfg);
@@ -2498,7 +2612,88 @@ function actionServicoDelete_(b) {
   var cfg = getConfig_(); var id = parseInt(b.id,10); var antes = cfg.servicos.length;
   cfg.servicos = cfg.servicos.filter(function(s){ return s.id!==id; });
   if (cfg.servicos.length===antes) return { success:false, error:'servico_nao_encontrado' };
+  var erroVinculo = erroServicosVinculados_(cfg.servicos);
+  if (erroVinculo) return erroVinculo;
   saveConfig_(cfg); return { success:true, removido:id };
+}
+
+// ─── RECURSOS COMPARTILHADOS ──────────────────────────────────────────────
+var RECURSO_PROP_PREFIXO = 'AQ_RECURSO_';
+var RECURSO_DIAS = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
+
+function listarRecursos_() {
+  var propriedades = props_().getProperties();
+  return Object.keys(propriedades).filter(function(key){
+    return key.indexOf(RECURSO_PROP_PREFIXO) === 0;
+  }).map(function(key){
+    return JSON.parse(propriedades[key]);
+  });
+}
+
+function erroServicosVinculados_(servicos) {
+  var ids = new Set((servicos || []).map(function(s){ return String(s.id); }));
+  var vinculado = listarRecursos_().some(function(r){
+    return r.servicoIds.some(function(id){ return !ids.has(id); });
+  });
+  if (vinculado) return { success:false, code:'servico_vinculado',
+    error:'Desvincule o serviço dos recursos em Configurações antes de removê-lo do catálogo.' };
+}
+
+function actionRecursosListar_() {
+  var cfg = getConfig_();
+  return { success:true, recursos:listarRecursos_(), horarios:cfg.horarios || [],
+    servicos:(cfg.servicos || []).map(function(s){ return { id:s.id, nome:s.nome, ativo:s.ativo !== false }; }) };
+}
+
+function actionRecursoSalvar_(b) {
+  var r = b.recurso;
+  if (!r || typeof r.id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(r.id) ||
+      !Number.isSafeInteger(r.versao) || r.versao < 0) return respostaErro_('dados_invalidos');
+  var nome = typeof r.nome === 'string' ? r.nome.trim() : '';
+  if (!nome || nome.length > 80 || typeof r.ativo !== 'boolean' ||
+      !Number.isSafeInteger(r.capacidade) || r.capacidade < 1) {
+    return { success:false, error:'Informe um nome de até 80 caracteres, o status e uma capacidade inteira maior que zero.' };
+  }
+
+  var hora = /^([01]\d|2[0-3]):[0-5]\d$/;
+  var horarios = Array.isArray(r.horarios) && RECURSO_DIAS.map(function(dia){
+    var h = r.horarios.find(function(item){ return item && item.dia === dia; });
+    if (!h || typeof h.fechado !== 'boolean') return null;
+    if (h.fechado) return { dia:dia, fechado:true, abre:'', fecha:'' };
+    if (typeof h.abre !== 'string' || typeof h.fecha !== 'string' ||
+        !hora.test(h.abre) || !hora.test(h.fecha) || h.abre >= h.fecha) return null;
+    return { dia:dia, fechado:false, abre:h.abre, fecha:h.fecha };
+  });
+  if (!horarios || r.horarios.length !== RECURSO_DIAS.length || !horarios.every(Boolean)) {
+    return { success:false, error:'Confira os sete dias de expediente. Em cada dia aberto, o horário final deve ser depois do inicial.' };
+  }
+
+  var ids = new Set((getConfig_().servicos || []).map(function(s){ return String(s.id); }));
+  if (!Array.isArray(r.servicoIds) || !r.servicoIds.every(function(id){ return typeof id === 'string' && ids.has(id); })) {
+    return { success:false, error:'Selecione apenas serviços cadastrados no servidor.' };
+  }
+
+  var chave = RECURSO_PROP_PREFIXO + r.id;
+  var raw = getSecret_(chave);
+  var atual = raw ? JSON.parse(raw) : null;
+  var salvo = { id:r.id, nome:nome, ativo:r.ativo, capacidade:r.capacidade, horarios:horarios,
+    servicoIds:Array.from(new Set(r.servicoIds)).sort(), versao:r.versao + 1 };
+  var valor = JSON.stringify(salvo);
+  if (raw === valor) return { success:true, recurso:atual };
+  if ((atual ? atual.versao : 0) !== r.versao) {
+    return { success:false, code:'recurso_desatualizado',
+      error:'O recurso foi alterado em outra sessão. Cancele a edição e atualize a lista antes de tentar novamente.' };
+  }
+  if (atual && salvo.capacidade < atual.capacidade && temColunaRecursos_()) {
+    var hoje = hojeISO_();
+    var temReservas = getAgendamentos_().some(function(a){
+      return celulaAgenda_(a[AG.DATA], 'yyyy-MM-dd') >= hoje && podeReagendar_(a[AG.STATUS]) &&
+        alocacaoDaLinha_(a).recursos.some(function(item){ return item.id === r.id; });
+    });
+    if (temReservas) return { success:false, error:'A capacidade só pode ser reduzida após liberar as reservas atuais e futuras deste recurso.' };
+  }
+  props_().setProperty(chave, valor);
+  return { success:true, recurso:salvo };
 }
 
 // ─── BARBEIROS / PROFISSIONAIS (CRUD — editável no painel) ──────────────────
@@ -3710,7 +3905,7 @@ function sincronizarServicos_(servicos) {
   var sh = sheet_(SHEETS.SERVICOS); sh.clearContents(); sh.appendRow(HEADERS.SERVICOS);
   servicos.forEach(function(s){ sh.appendRow([s.id, sanitizar_(s.nome), s.preco, s.duracao, s.ativo===false?'NAO':'SIM']); });
 }
-function nextServicoId_(servicos) { return servicos.reduce(function(m,s){ return Math.max(m, s.id||0); }, 0) + 1; }
+function nextServicoId_(servicos) { return servicos.reduce(function(m,s){ return Math.max(m, s.id||0); }, Date.now()) + 1; }
 
 // ─── CLIENTES ────────────────────────────────────────────────────────────────
 function garantirSchemaClienteIndicacao_() {
