@@ -51,11 +51,23 @@
   padding-bottom: 12px;
   color: var(--aq-muted);
 }
-.aq-weekly-readout strong { color: var(--aq-ink); font-size: 19px; }
-.aq-weekly-plot { display: flex; gap: 4px; }
+.aq-business .aq-finance-period { width: auto; max-width: 100%; }
+.aq-finance-readout { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px 16px; }
+.aq-finance-readout > span::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-inline-end: 5px;
+  border-radius: 2px;
+  background: var(--aq-primary);
+}
+.aq-finance-readout > span + span::before { background: var(--aq-danger); }
+.aq-weekly-readout strong { color: var(--aq-ink); font-variant-numeric: tabular-nums; }
+.aq-weekly-plot { display: flex; gap: 4px; overflow-x: auto; padding: 4px; }
 .aq-weekly-day {
   flex: 1 1 0;
-  min-width: 0;
+  min-width: 32px;
   display: grid;
   grid-template-rows: 142px auto;
   gap: 8px;
@@ -72,19 +84,22 @@
   display: flex;
   justify-content: center;
   align-items: end;
+  gap: 2px;
   background: linear-gradient(var(--aq-line), var(--aq-line)) 0 0 / 100% 1px no-repeat,
     linear-gradient(var(--aq-line), var(--aq-line)) 0 50% / 100% 1px no-repeat;
   border-bottom: 1px solid var(--aq-border);
 }
 .aq-weekly-fill {
   display: block;
-  width: 72%;
-  max-width: 65px;
-  background: color-mix(in srgb, var(--aq-accent) 36%, var(--aq-faint));
+  width: 36%;
+  max-width: 32px;
+  background: var(--aq-primary);
   border-radius: 5px 5px 0 0;
 }
 .aq-weekly-day[aria-pressed="true"] { color: var(--aq-accent); }
-.aq-weekly-day[aria-pressed="true"] .aq-weekly-fill, .aq-weekly-day:hover .aq-weekly-fill { background: var(--aq-primary); }
+.aq-weekly-day[aria-pressed="true"], .aq-weekly-day:hover { background: var(--aq-hover); }
+.aq-weekly-day:focus-visible { outline: 2px solid var(--aq-accent); outline-offset: -2px; }
+.aq-finance-outflow { background: var(--aq-danger); }
 
 .aq-business-bars, .aq-cash-list, .aq-report-list { padding: 0; margin: 0; list-style: none; }
 .aq-business-bars { display: grid; gap: 14px; }
