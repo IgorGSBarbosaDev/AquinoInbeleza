@@ -79,6 +79,30 @@ esse fuso na planilha para manter as datas de calendário consistentes.
   `enviarLembrete`, `enviarSinal`; admin: `dashboard`, `morningBriefing`,
   `salvarConfig`, `servicoCreate/Update/Delete`; webhook Meta (`entry[]`).
 
+## Menu interativo do WhatsApp (V2)
+
+- **Agendar** abre o link do portal, **Consultar** mostra os agendamentos e
+  **Falar com equipe** usa o fluxo de atendimento existente.
+- Digite `MENU TEXTO` para ver as seis opções numeradas. `AGENDAR`, `CONSULTAR`
+  e `ATENDENTE` continuam disponíveis. Se a Meta rejeitar o formato interativo
+  na janela de atendimento, o bot tenta o menu em texto. Timeout e falhas
+  ambíguas encerram a tentativa para evitar um segundo envio.
+- A aba `WhatsAppEventos` é criada sob demanda. A chave derivada de cada
+  `wamid` é gravada sob lock antes da ação, sem armazenar o remetente ou o
+  conteúdo da mensagem. Preserve essa aba para manter o histórico de
+  deduplicação. Se a ação falhar depois da gravação, uma reentrega do mesmo
+  evento não repete a ação.
+- A janela de 24h considera o horário da mensagem recebido da Meta. Eventos
+  atrasados além da janela são ignorados. O webhook responde a mensagens do
+  cliente e não inicia conversas com modelos. Fora da janela, qualquer envio
+  de menu exigirá um modelo aprovado e um fluxo explícito de disparo. Respostas
+  a botões de um modelo são reconhecidas pelos payloads `aqv2_menu_agendar`,
+  `aqv2_menu_consultar` e `aqv2_menu_atendente`.
+- Rode `node --test tests/whatsapp-menu.test.mjs` para validar com payloads
+  fictícios. A homologação precisa confirmar a assinatura do webhook, a
+  entrega e os callbacks no WhatsApp, inclusive falhas assíncronas indicadas
+  por eventos de status. O fallback local cobre rejeições síncronas da API.
+
 ## Setup
 1. Planilha Google → Extensões → Apps Script → cole o `Codigo.gs`.
 2. Rode `setupScriptProperties` → **altere** SITE_TOKEN e ADMIN_KEY; preencha as

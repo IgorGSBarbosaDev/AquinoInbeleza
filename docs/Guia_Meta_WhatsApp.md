@@ -126,24 +126,18 @@ Se aparecer **"Falha na verificação"**, verifique:
 
 ---
 
-## 9. Testar
+## 9. Validar o menu
 
-1. **Salve o número** da barbearia no seu celular pessoal
-2. Envie **"oi"** para esse número via WhatsApp
-3. Deve chegar uma resposta automática com o menu:
-   ```
-   Olá! 😊 Sou o assistente do AQUINO Barbearia & Estética.
+Use `node --test tests/whatsapp-menu.test.mjs` para validar localmente com
+payloads fictícios. Em uma homologação autorizada, envie **oi** para o número
+de teste e confirme que aparecem **Agendar**, **Consultar** e **Falar com equipe**.
+Confira se a primeira opção envia o link do portal, se a segunda lista
+agendamentos futuros e se a terceira abre o atendimento configurado.
 
-   Digite:
-   • AGENDAR — para marcar horário
-   • CANCELAR — para cancelar
-   • REAGENDAR — para remarcar
-   • ATENDENTE — falar com humano
-   ```
-4. Digite **"AGENDAR"** — deve receber o link do site
-5. Digite **"ATENDENTE"** — deve te redirecionar para o número SAC pessoal
-
-Se algo não funcionar, abra o **Logger do GAS** (Execuções → Última execução) para ver o erro.
+Digite **MENU TEXTO** para ver as seis opções numeradas, incluindo serviços,
+promoções e cancelamento. Confirme também que **AGENDAR**, **CONSULTAR** e
+**ATENDENTE** executam as mesmas ações dos botões. O [setup do backend](SETUP-BACKEND.md#menu-interativo-do-whatsapp-v2)
+descreve a deduplicação, a janela de atendimento e o que depende da Meta.
 
 ---
 
